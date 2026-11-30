@@ -1,0 +1,7 @@
+M_det 2.00e+05: median SNR_hm / SNR_22 at dt = 0/7/30 d (0.1 mHz): 1.002 / 1.002 / 1.001  [ 187 s]
+M_det 5.00e+05: median SNR_hm / SNR_22 at dt = 0/7/30 d (0.1 mHz): 1.007 / 1.002 / 1.003  [ 379 s]
+M_det 1.00e+06: median SNR_hm / SNR_22 at dt = 0/7/30 d (0.1 mHz): 1.014 / 1.004 / 1.005  [ 570 s]
+M_det 2.00e+06: median SNR_hm / SNR_22 at dt = 0/7/30 d (0.1 mHz): 1.025 / 1.009 / 1.016  [ 763 s]
+M_det 5.00e+06: median SNR_hm / SNR_22 at dt = 0/7/30 d (0.1 mHz): 1.303 / 1.041 / inf  [ 958 s]
+M_det 1.00e+07: median SNR_hm / SNR_22 at dt = 0/7/30 d (0.1 mHz): 1.529 / inf / nan  [1154 s]
+saved /Users/pbaral/Documents/Research/lisa-mbhb-ew/phase0/results/t3p_fisher_hm_q0.5.npz

@@ -6,7 +6,7 @@ Signal: PhenomHM (2,2) through BBHx's full FD response (A, E; equal-arm orbits, 
 Frozen template: the same amplitude and phase; BBHx transfer functions and LISA-SSB delay phase evaluated at
 the window midpoint for every f.
 Noise: lisatools sangria A1/E1 plus the galactic foreground (as in Test 1). No noise realization.
-Needs BBHx with the orbital-delay fix (Pratyusava/BBHx ecaf8fc, pinned in env.sh; see v1_delay_check.py).
+Needs BBHx with both FD-response fixes (Pratyusava/BBHx dev_mbhb, pinned in env.sh; see v1_delay_check.py).
 
 Statistics per (mass, draw, dt, W, cutoff):
   frac_s1:   Stage 1, free complex amplitude per channel, maximized over a common time shift tau:

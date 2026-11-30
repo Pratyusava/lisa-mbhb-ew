@@ -24,10 +24,11 @@ REPOS=(
   "GPUBackendTools|https://github.com/lisa-analysis-tools/GPUBackendTools.git|spline|7221c7d46c374e1412d022d1cd258c6d11f576c0|spline"
   "Eryn|https://github.com/lisa-analysis-tools/Eryn.git|main|9d91ecf9bfe164ff6720c8de8be3396334e208d5|main"
   "lisa-analysis-tools|https://github.com/mikekatz04/LISAanalysistools.git|dev|e25ff72f1cc1cb3cdaa4828300070af6c0bcc56b|dev_mbhb"
-  "BBHx|https://github.com/Pratyusava/BBHx.git|dev_mbhb|ecaf8fcce38d53b769d4729d6e8db020b9bf0db7|dev_mbhb"
+  "BBHx|https://github.com/Pratyusava/BBHx.git|dev_mbhb|8b6d8f91214500d6fb40fff65476de28f16431c1|dev_mbhb"
 )
-# BBHx comes from Prat's fork: upstream dev (3673c2c) plus the fix that applies the LISA-SSB orbital
-# delay once in the FD response (Response.cu; checked against lisatools pyResponseTDI).
+# BBHx comes from Prat's fork: upstream dev (3673c2c) plus two FD-response fixes in Response.cu: the
+# LISA-SSB orbital delay applied once (ecaf8fc) and the arm unit vectors along links 32, 13, 21 (8b6d8f9).
+# With both, BBHx matches lisatools pyResponseTDI to 1 - match <= 2e-7 (phase0/v1_delay_check.py).
 
 # ---- build PATH and toolchain ----
 PATH="$(echo "$PATH" | tr ':' '\n' | grep -viE 'anaconda|miniconda|miniforge|mambaforge|/conda' | paste -sd: -)"

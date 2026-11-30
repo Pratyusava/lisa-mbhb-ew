@@ -1,7 +1,13 @@
-V1: BBHx FD response vs lisatools pyResponseTDI, TDI-1 A, equal-arm orbits; M = 5000 Msun face-on, window -38 to -3 d (4.7-12.2 mHz).
-Match maximized over a time shift (|lag| <= 600 s) and handedness pairing. c = 1: BBHx as shipped (fixed: delay once); c = 2: unpatched BBHx (delay twice); c = 0: no delay.
+V1: BBHx FD response vs lisatools pyResponseTDI, TDI-1, equal-arm orbits, M = 5000 Msun, window -38 to -3 d (4.7-12.2 mHz). Match maximized over |lag| <= 600 s.
 
-sky 0 (lam 1.0, beta +0.3; h+ + i hx, inc 0.00): best c = +1.2 (match 0.99402) | c=1 shipped: 0.99371, lag +0 s | c=2 unpatched: 0.94005 | c=0 no delay: 0.92522
-sky 1 (lam 4.0, beta -0.9; h+ - i hx, inc 0.00): best c = +0.9 (match 0.99968) | c=1 shipped: 0.99860, lag +10 s | c=2 unpatched: 0.94736 | c=0 no delay: 0.96014
-sky 2 (lam 2.5, beta +1.2; h+ - i hx, inc 0.00): best c = +1.2 (match 0.98729) | c=1 shipped: 0.98625, lag +0 s | c=2 unpatched: 0.98636 | c=0 no delay: 0.98478
-sky 3 (lam 5.5, beta -0.2; h+ - i hx, inc 3.14): best c = +0.9 (match 0.99970) | c=1 shipped: 0.99960, lag +0 s | c=2 unpatched: 0.98850 | c=0 no delay: 0.98814
+Part 1, delay (face-on, A channel). c = 1: BBHx as shipped; c = 2: before the delay fix; c = 0: no delay.
+  sky 0 (lam 1.0, beta +0.3): best c = +1.0 | c=1: 1 - match 1.3e-08, lag +0 s | c=2: 0.94921 | c=0: 0.94923
+  sky 1 (lam 4.0, beta -0.9): best c = +1.0 | c=1: 1 - match 4.1e-09, lag +0 s | c=2: 0.95240 | c=0: 0.95241
+  sky 2 (lam 2.5, beta +1.2): best c = +1.0 | c=1: 1 - match 2.2e-09, lag +0 s | c=2: 0.99890 | c=0: 0.99890
+  sky 3 (lam 5.5, beta -0.2): best c = +1.0 | c=1: 1 - match 7.8e-08, lag +0 s | c=2: 0.98769 | c=0: 0.98764
+
+Part 2, conventions (inclined): 1 - match for A, E with LAT input rotated by exp(2i s_psi psi), Y_lm at s_phi phi
+  src 0 (lam 1.0, beta +0.3, inc 1.0, psi 0.4, phi 0.0): s_psi +1 s_phi +1: A 1.3e-08 E 1.5e-08 | s_psi +1 s_phi -1: A 1.3e-08 E 1.5e-08 | s_psi -1 s_phi +1: A 1.8e-04 E 4.6e-04 | s_psi -1 s_phi -1: A 1.8e-04 E 4.6e-04
+  src 1 (lam 4.0, beta -0.9, inc 2.2, psi 1.3, phi 0.7): s_psi +1 s_phi +1: A 3.7e-09 E 4.0e-09 | s_psi +1 s_phi -1: A 4.0e-09 E 3.8e-09 | s_psi -1 s_phi +1: A 1.9e-05 E 1.4e-04 | s_psi -1 s_phi -1: A 1.9e-05 E 1.4e-04
+  src 2 (lam 2.5, beta +1.2, inc 0.6, psi 2.2, phi 2.0): s_psi +1 s_phi +1: A 2.1e-09 E 2.8e-09 | s_psi +1 s_phi -1: A 2.4e-09 E 2.1e-09 | s_psi -1 s_phi +1: A 3.0e-05 E 3.9e-06 | s_psi -1 s_phi -1: A 3.0e-05 E 3.9e-06
+  src 3 (lam 5.5, beta -0.2, inc 1.8, psi 0.1, phi 4.0): s_psi +1 s_phi +1: A 1.6e-07 E 7.6e-08 | s_psi +1 s_phi -1: A 1.5e-07 E 7.6e-08 | s_psi -1 s_phi +1: A 2.5e-02 E 2.7e-03 | s_psi -1 s_phi -1: A 2.5e-02 E 2.7e-03
