@@ -24,8 +24,10 @@ REPOS=(
   "GPUBackendTools|https://github.com/lisa-analysis-tools/GPUBackendTools.git|spline|7221c7d46c374e1412d022d1cd258c6d11f576c0|spline"
   "Eryn|https://github.com/lisa-analysis-tools/Eryn.git|main|9d91ecf9bfe164ff6720c8de8be3396334e208d5|main"
   "lisa-analysis-tools|https://github.com/mikekatz04/LISAanalysistools.git|dev|e25ff72f1cc1cb3cdaa4828300070af6c0bcc56b|dev_mbhb"
-  "BBHx|https://github.com/lisa-analysis-tools/BBHx.git|dev|3673c2cd6a476a09d9205690abe0e096c8efcd31|dev_mbhb"
+  "BBHx|https://github.com/Pratyusava/BBHx.git|dev_mbhb|ecaf8fcce38d53b769d4729d6e8db020b9bf0db7|dev_mbhb"
 )
+# BBHx comes from Prat's fork: upstream dev (3673c2c) plus the fix that applies the LISA-SSB orbital
+# delay once in the FD response (Response.cu; checked against lisatools pyResponseTDI).
 
 # ---- build PATH and toolchain ----
 PATH="$(echo "$PATH" | tr ':' '\n' | grep -viE 'anaconda|miniconda|miniforge|mambaforge|/conda' | paste -sd: -)"
