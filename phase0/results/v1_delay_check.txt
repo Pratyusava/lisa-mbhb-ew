@@ -1,0 +1,7 @@
+V1: BBHx FD response vs lisatools pyResponseTDI, TDI-1 A, equal-arm orbits; M = 5000 Msun face-on, window -38 to -3 d (4.7-12.2 mHz).
+Match maximized over a time shift (|lag| <= 600 s) and handedness pairing. c = 1: BBHx as shipped (fixed: delay once); c = 2: unpatched BBHx (delay twice); c = 0: no delay.
+
+sky 0 (lam 1.0, beta +0.3; h+ + i hx, inc 0.00): best c = +1.2 (match 0.99402) | c=1 shipped: 0.99371, lag +0 s | c=2 unpatched: 0.94005 | c=0 no delay: 0.92522
+sky 1 (lam 4.0, beta -0.9; h+ - i hx, inc 0.00): best c = +0.9 (match 0.99968) | c=1 shipped: 0.99860, lag +10 s | c=2 unpatched: 0.94736 | c=0 no delay: 0.96014
+sky 2 (lam 2.5, beta +1.2; h+ - i hx, inc 0.00): best c = +1.2 (match 0.98729) | c=1 shipped: 0.98625, lag +0 s | c=2 unpatched: 0.98636 | c=0 no delay: 0.98478
+sky 3 (lam 5.5, beta -0.2; h+ - i hx, inc 3.14): best c = +0.9 (match 0.99970) | c=1 shipped: 0.99960, lag +0 s | c=2 unpatched: 0.98850 | c=0 no delay: 0.98814

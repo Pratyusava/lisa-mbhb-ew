@@ -1,0 +1,13 @@
+M_det 1.000e+05: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=0.999  [ 132 s]
+M_det 1.680e+05: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=0.999  [ 269 s]
+M_det 2.821e+05: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=0.999  [ 410 s]
+M_det 4.738e+05: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=1.000  [ 557 s]
+M_det 7.957e+05: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=1.000  [ 714 s]
+M_det 1.336e+06: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=1.000  [ 871 s]
+M_det 2.245e+06: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=1.000  [1033 s]
+M_det 3.770e+06: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=1.000  [1201 s]
+M_det 6.332e+06: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=1.000  [1369 s]
+M_det 1.063e+07: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=1.000  [1542 s]
+M_det 1.786e+07: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=1.000  [1719 s]
+M_det 3.000e+07: median Stage-1 SNR^2 kept (0.1 mHz), dt=0: W1d=1.000 W3d=1.000 W7d=1.000 W14d=1.000 W30d=1.000  [1901 s]
+saved /Users/pbaral/Documents/Research/lisa-mbhb-ew/phase0/results/t2_frozen.npz
