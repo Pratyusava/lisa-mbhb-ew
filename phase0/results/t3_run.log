@@ -1,0 +1,7 @@
+M_det 2.00e+05: median SNR at dt = 0/7/30 d (0.1 mHz): 962 / 34 / 20  [  31 s]
+M_det 5.00e+05: median SNR at dt = 0/7/30 d (0.1 mHz): 1869 / 42 / 20  [  64 s]
+M_det 1.00e+06: median SNR at dt = 0/7/30 d (0.1 mHz): 3184 / 44 / 17  [  97 s]
+M_det 2.00e+06: median SNR at dt = 0/7/30 d (0.1 mHz): 5548 / 37 / 10  [ 130 s]
+M_det 5.00e+06: median SNR at dt = 0/7/30 d (0.1 mHz): 3454 / 16 / 0  [ 163 s]
+M_det 1.00e+07: median SNR at dt = 0/7/30 d (0.1 mHz): 1489 / 0 / 0  [ 197 s]
+saved /Users/pbaral/Documents/Research/lisa-mbhb-ew/phase0/results/t3_fisher.npz
