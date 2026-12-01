@@ -288,12 +288,12 @@ def _chunk_accumulate(dx, ddet, x0, h, nx, Y, fk, Fc):
     return B
 
 
-def chunk_terms(ch, lam, beta, ddet, tmpl=None, resp=None):
+def chunk_terms(ch, lam, beta, ddet, tmpl=None, resp=None, acc=400):
     """B (n, n_delta, 2) and M (n, 2, 2) from the chunked, frozen response, for template tmpl (default: the event's
     true intrinsics). resp = ch.response(lam, beta) can be passed to share it between templates."""
     tmpl = tmpl or ch.ev.tmpl
     F, dx = resp if resp is not None else ch.response(lam, beta)
-    x0, h, nx, Y = ch.z_tables(tmpl, dx.min() + ddet.min() - 1.0, dx.max() + ddet.max() + 1.0)
+    x0, h, nx, Y = ch.z_tables(tmpl, dx.min() + ddet.min() - 1.0, dx.max() + ddet.max() + 1.0, acc)
     B = _chunk_accumulate(np.ascontiguousarray(dx), ddet, x0, h, nx, Y, ch.f_k, np.ascontiguousarray(np.conj(F)))
     M = np.einsum("kc,icnk,jcnk->nij", ch.s_ck(tmpl), F, np.conj(F))
     return B, M
@@ -307,7 +307,7 @@ def chunk_terms(ch, lam, beta, ddet, tmpl=None, resp=None):
 
 FD_STEPS = np.array([1e-7, 1e-5, 1e-4, 1e-4])               # central-difference steps (as Phase 0 Test D)
 PRIOR_SIGMA = np.array([np.inf, 0.3, 0.58, 0.58])            # Gaussian prior widths for whitening (Phase 0)
-BOUNDS = np.array([[-np.inf, np.inf], [0.02, 1.0], [-0.99, 0.99], [-0.99, 0.99]])
+BOUNDS = np.array([[-np.inf, np.inf], [0.05, 1.0], [-0.99, 0.99], [-0.99, 0.99]])   # q >= 0.05: PhenomD calibration
 
 
 def intrinsics(src):
@@ -344,11 +344,11 @@ def chirp_fisher(ev, src, snr):
     return G[a, a] - G[a, b] @ np.linalg.solve(G[b, b], G[b, a])
 
 
-def best_arrival(ch, tmpl, lam, beta, center, half_width, step, resp=None):
+def best_arrival(ch, tmpl, lam, beta, center, half_width, step, resp=None, acc=400):
     """Arrival time (delta_det) maximizing the F-statistic B^H M^-1 B of template tmpl over a wide grid, at a few
     sky pixels (lam, beta): locates each cloud member on the Mc-t_c ridge without a Fisher prediction."""
     dd = center + np.arange(-half_width, half_width + step, step)
-    B, M = chunk_terms(ch, lam, beta, dd, tmpl=tmpl, resp=resp)
+    B, M = chunk_terms(ch, lam, beta, dd, tmpl=tmpl, resp=resp, acc=acc)
     F = 0.5 * np.einsum("ndi,nij,ndj->nd", B, np.linalg.inv(M), np.conj(B)).real   # F = B^T M^-1 B* / 2
     i = np.unravel_index(F.argmax(), F.shape)
     return dd[i[1]], F[i]
@@ -465,6 +465,170 @@ def cloud_quadrature(ch, dd0, dtab, uniq, center_src, snr, n_gh=3, coarse_order=
     return base + corr[parent], dict(theta_peak=thp, sigma=sig, axes=V, hess_eig=ev_, n_eval=len(acc),
                                      n_opt=len(cache), lnz_peak=f0, nit=res.nit, members=np.array(pts),
                                      kind="".join(kind), w_max=wz.max(), ess=1 / (wz ** 2).sum())
+
+
+class IntrinsicTarget:
+    """ln Z(theta) = ln sum_pix area L(theta, pix): the intrinsic posterior (uniform prior) of one event, summed over the
+    coarse pixels (order coarse_order) that hold 99.9% of the base map, at most max_pix of them. Each template's
+    arrival-time grid has dd0's step and length and is centred, on dd0's lattice, at its F-statistic peak over a
+    window of +-arrival_window around dd0's centre, searched at the `top` best pixels."""
+
+    def __init__(self, ch, dd0, dtab, center_src, snr, coarse_order=4, top=16, max_pix=64, arrival_window=None):
+        self.ch, self.dd0, self.dtab, self.src = ch, dd0, dtab, center_src
+        self.order = coarse_order
+        nc = 12 * 4 ** coarse_order
+        self.uniq_c = 4 * 4 ** coarse_order + np.arange(nc)
+        self.cl, self.cb = uniq_lam_beta(self.uniq_c)
+        self.area = uniq_area(self.uniq_c)
+        self.resp = ch.response(self.cl, self.cb)
+        self.ln0 = marginalize(*chunk_terms(ch, self.cl, self.cb, dd0, resp=self.resp), dtab)
+        p0 = np.exp(self.ln0 - self.ln0.max())
+        srt = np.argsort(p0)[::-1]
+        self.keep = srt[:min(max_pix, np.searchsorted(np.cumsum(p0[srt]) / p0.sum(), 0.999) + 1)]
+        self.best = srt[:top]
+        self.sub_k = (self.resp[0][:, :, self.keep], self.resp[1][self.keep])
+        self.sub_b = (self.resp[0][:, :, self.best], self.resp[1][self.best])
+        self.C = np.linalg.inv(chirp_fisher(ch.ev, center_src, snr))
+        self.step, self.c0 = dd0[1] - dd0[0], 0.5 * (dd0[0] + dd0[-1])
+        self.wide = arrival_window or min(8 * np.sqrt(self.C[4, 4]), 3 * 86400.0)
+        w = ch.ev.tmpl.w_snr / ch.ev.tmpl.w_snr.sum()
+        sig_f = np.sqrt((w * (ch.ev.f - (w * ch.ev.f).sum()) ** 2).sum())
+        self.coarse = max(self.step, 0.25 / (2 * np.pi * sig_f))           # quarter of the F-statistic envelope width
+        self.n_eval = 0
+
+    def member(self, th):
+        """Template and arrival-grid centre: coarse search of the F-statistic envelope (low table accuracy), then a
+        fine search within +-2 coarse steps."""
+        t = Template(self.ch.ev, with_intrinsics(self.src, th))
+        la, be = self.cl[self.best], self.cb[self.best]
+        cc, _ = best_arrival(self.ch, t, la, be, self.c0, self.wide, self.coarse, resp=self.sub_b, acc=40)
+        cc, _ = best_arrival(self.ch, t, la, be, cc, 2 * self.coarse, self.step, resp=self.sub_b)
+        return t, self.c0 + np.round((cc - self.c0) / self.step) * self.step
+
+    def __call__(self, th):
+        th = np.asarray(th, float)
+        if np.any(th < BOUNDS[:, 0]) or np.any(th > BOUNDS[:, 1]):
+            return -np.inf
+        self.n_eval += 1
+        t, cc = self.member(th)
+        ln = marginalize(*chunk_terms(self.ch, self.cl[self.keep], self.cb[self.keep], cc - self.c0 + self.dd0,
+                                      tmpl=t, resp=self.sub_k), self.dtab)
+        return np.logaddexp.reduce(ln + np.log(self.area[self.keep]))
+
+    def sky(self, th):
+        """ln L(theta) on all coarse pixels."""
+        t, cc = self.member(th)
+        return marginalize(*chunk_terms(self.ch, self.cl, self.cb, cc - self.c0 + self.dd0, tmpl=t, resp=self.resp),
+                           self.dtab)
+
+
+_TARGET = None                                             # IntrinsicTarget seen by forked pool workers
+
+
+def _target_lnl(th):
+    return _TARGET(th)
+
+
+def find_peak(target, maxiter=400):
+    """Maximize ln Z with Nelder-Mead from the trigger's intrinsics, in coordinates whitened by the chirp Fisher
+    matrix with the q/spin priors. Returns (theta_peak, ln Z_peak, whitening matrix)."""
+    from scipy.optimize import minimize
+    G = np.linalg.inv(target.C)
+    G[np.arange(4), np.arange(4)] += 1 / PRIOR_SIGMA ** 2
+    Lw = np.linalg.cholesky(np.linalg.inv(G)[:4, :4])
+    th0 = intrinsics(target.src)
+    res = minimize(lambda u: -target(th0 + Lw @ u), np.zeros(4), method="Nelder-Mead",
+                   options=dict(initial_simplex=np.vstack([np.zeros(4), 0.5 * np.eye(4)]), xatol=0.02, fatol=0.01,
+                                maxiter=maxiter))
+    return th0 + Lw @ res.x, -res.fun, Lw
+
+
+def autocorr_time(chain, c=5.0):
+    """Integrated autocorrelation time [steps] per parameter of an ensemble chain (nsteps, nwalkers, ndim): the
+    walker-averaged autocorrelation function summed with Sokal's automatic window (smallest M >= c tau(M))."""
+    x = chain - chain.mean(0)
+    n = len(x)
+    nfft = 1 << (2 * n - 1).bit_length()
+    f = np.fft.irfft(np.abs(np.fft.rfft(x, nfft, axis=0)) ** 2, nfft, axis=0)[:n]   # (n, nwalkers, ndim)
+    acf = f.mean(1)
+    acf /= acf[0]
+    taus = 2 * np.cumsum(acf, axis=0) - 1
+    out = np.empty(chain.shape[2])
+    for k in range(chain.shape[2]):
+        m = np.flatnonzero(np.arange(n) >= c * taus[:, k])
+        out[k] = taus[m[0] if len(m) else n - 1, k]
+    return out
+
+
+def _target_sky(th):
+    return _TARGET.sky(th)
+
+
+def cloud_sampler(target, uniq, nwalkers=32, ntemps=2, burn=100, block=100, max_steps=2000, min_tau=50.0,
+                  n_eff_min=400, min_kept=200, n_sky=128, n_proc=1, seed=0, lnmc_range=0.3):
+    """Sky ln L on pixels uniq, marginalized over the intrinsics with samples of their posterior from Eryn.
+
+    Eryn (parallel-tempered ensemble MCMC, stretch move) samples ln Z(theta) of `target` (uniform prior: BOUNDS, lnMc
+    within +-lnmc_range of the trigger), started in a small ball at the Nelder-Mead peak. After `burn` steps it runs in
+    blocks of `block` steps until the kept cold chain is >= min_tau autocorrelation times and >= min_kept steps long
+    (the tau estimate is biased low on short chains) and holds >= n_eff_min independent samples (or max_steps). The first half of the kept chain is then discarded as further burn-in.
+    n_sky samples, spaced by the autocorrelation time, are evaluated on all coarse pixels and averaged as posterior
+    predictive maps, p(pix) = mean_i L_i(pix) / Z_i; the fine map gets the coarse correction ln p - ln p_base of the
+    parent pixel. Returns (ln L on uniq, info dict; info['converged'] says whether both criteria were met).
+    """
+    global _TARGET
+    from eryn.ensemble import EnsembleSampler
+    from eryn.prior import ProbDistContainer, uniform_dist
+    from eryn.state import State
+    ch, dd0, dtab = target.ch, target.dd0, target.dtab
+    lam, beta = uniq_lam_beta(uniq)
+    order, ipix = uniq_order_ipix(uniq)
+    base = marginalize(*chunk_terms(ch, lam, beta, dd0), dtab)
+    thp, lzp, Lw = find_peak(target)
+    n_opt = target.n_eval
+    lo, hi = BOUNDS[:, 0].copy(), BOUNDS[:, 1].copy()
+    lm = intrinsics(target.src)[0]
+    lo[0], hi[0] = lm - lnmc_range, lm + lnmc_range
+    rng = np.random.default_rng(seed)
+    start = np.empty((ntemps * nwalkers, 4))
+    for i in range(len(start)):                            # ball of 0.05 whitened units at the peak, inside the box
+        while True:
+            x = thp + Lw @ (0.05 * rng.standard_normal(4))
+            if np.all((x > lo) & (x < hi)):
+                start[i] = x
+                break
+    priors = ProbDistContainer({i: uniform_dist(lo[i], hi[i]) for i in range(4)})
+    _TARGET = target
+    pool = None
+    if n_proc > 1:
+        import multiprocessing as mp
+        pool = mp.get_context("fork").Pool(n_proc)
+    try:
+        smp = EnsembleSampler(nwalkers, 4, _target_lnl, priors, tempering_kwargs=dict(ntemps=ntemps), pool=pool)
+        state = smp.run_mcmc(State({"model_0": start.reshape(ntemps, nwalkers, 1, 4)}), block, burn=burn,
+                             progress=False)
+        while True:
+            chain = smp.get_chain()["model_0"][:, 0, :, 0, :]             # (nsteps, nwalkers, 4), cold chain
+            kept = chain[len(chain) // 2:]
+            tau = autocorr_time(kept).max()
+            n_eff = nwalkers * len(kept) / tau
+            converged = len(kept) >= max(min_tau * tau, min_kept) and n_eff >= n_eff_min
+            if converged or len(chain) >= max_steps:
+                break
+            state = smp.run_mcmc(state, block, progress=False)
+        step = max(1, int(np.ceil(tau)))
+        ind = kept[::step].reshape(-1, 4)
+        pick = ind[rng.choice(len(ind), min(n_sky, len(ind)), replace=False)]
+        lns = np.array(pool.map(_target_sky, list(pick)) if pool is not None else [target.sky(t) for t in pick])
+    finally:
+        if pool is not None:
+            pool.close()
+    lns -= np.logaddexp.reduce(lns + np.log(target.area), axis=1)[:, None]   # L_i / Z_i
+    corr = np.logaddexp.reduce(lns, axis=0) - target.ln0
+    parent = ipix >> (2 * (order - target.order))
+    return base + corr[parent], dict(theta_peak=thp, lnz_peak=lzp, n_opt=n_opt, chain=chain, samples=pick, tau=tau,
+                                     n_eff=n_eff, n_steps=len(chain), converged=converged,
+                                     acceptance=float(np.mean(smp.acceptance_fraction[0])))
 
 
 # ---------------------------------------------------------------- marginalization
