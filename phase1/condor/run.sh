@@ -1,0 +1,12 @@
+#!/bin/bash
+# Runs inside lisa-v1.sif in the job sandbox.  run.sh pp I N_PROC  |  run.sh testb_cloud JOB N_PROC
+# The sandbox holds localizer.py, the driver and cache/ (distance table); the result is returned as out.npz.
+set -euo pipefail
+export HOME=$PWD MPLCONFIGDIR=$PWD NUMBA_CACHE_DIR=$PWD/numba_cache MPLBACKEND=Agg \
+       OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=2
+PY=/opt/lisa/src/venv/bin/python
+case "$1" in
+  pp)          $PY pp.py run "$2" 1 "$3" ;;
+  testb_cloud) $PY testb_cloud.py run "$2" "$3" ;;
+esac
+mv results/"$1"/ev_*.npz out.npz

@@ -3,3 +3,5 @@ src/
 __pycache__/
 *.npz
 phase1/cache/
+phase1/condor/*.sif
+phase1/condor/logs/

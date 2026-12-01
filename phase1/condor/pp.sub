@@ -1,0 +1,28 @@
+# P-P test, one injection per job (pp.py). From phase1/condor:  condor_submit pp.sub   (one test job: condor_submit -a N=1 pp.sub)
+# Set ACCT (accounting tag) and AE_USER (albert.einstein username); the image is on OSDF staging.
+ACCT    = CHANGE_ME
+AE_USER = CHANGE_ME
+N       = 600
+
+universe           = container
+container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v1.sif
+use_oauth_services = scitokens
+requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF
+
+executable              = run.sh
+arguments               = pp $(Process) 8
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = ../localizer.py, ../pp.py, ../cache
+transfer_output_files   = out.npz
+transfer_output_remaps  = "out.npz = ../results/pp/ev_$INT(Process,%05d).npz"
+
+request_cpus     = 8
+request_memory   = 16GB
+request_disk     = 8GB
+accounting_group = $(ACCT)
+
+output = logs/pp.$(Process).out
+error  = logs/pp.$(Process).err
+log    = logs/pp.log
+queue $(N)

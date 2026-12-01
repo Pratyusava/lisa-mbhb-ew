@@ -1,0 +1,15 @@
+# Apptainer image with the pinned stack from env.sh, at /opt/lisa/src/venv.
+# Build from the repo root on the access point:  apptainer build lisa-v1.sif phase1/condor/lisa.def
+Bootstrap: docker
+From: python:3.12-bookworm
+
+%files
+    env.sh /opt/lisa/env.sh
+
+%post
+    apt-get update && apt-get install -y --no-install-recommends gfortran liblapacke-dev && rm -rf /var/lib/apt/lists/*
+    export PIP_NO_CACHE_DIR=1
+    cd /opt/lisa && PYTHON=/usr/local/bin/python3.12 SRC_DIR=/opt/lisa/src ./env.sh
+
+%environment
+    export PATH=/opt/lisa/src/venv/bin:$PATH

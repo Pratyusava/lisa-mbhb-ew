@@ -1,0 +1,38 @@
+# Running the Phase 1 cluster jobs (HTCondor, no shared filesystem)
+
+Follows the IGWN guide "Migrating a workflow off the shared home filesystem": software in an Apptainer image on
+OSDF, container universe, code and inputs sent with each job, results returned by file transfer.
+
+| File | Role |
+|---|---|
+| `lisa.def` | Image: Python 3.12 + gfortran/LAPACKE, then `env.sh` installs the pinned stack at `/opt/lisa/src/venv` |
+| `run.sh` | Runs inside the container in the job sandbox; one event; result returned as `out.npz` |
+| `testb_cloud.sub` | Test B with the template cloud: 12 jobs, 16 CPUs, ~15-30 min each -> `../results/testb_cloud/ev_XX.npz` |
+| `pp.sub` | P-P test: 600 jobs (one injection each), 8 CPUs, ~15-70 min each -> `../results/pp/ev_XXXXX.npz` |
+
+Each job receives `localizer.py`, its driver and `phase1/cache/` (distance table), so code changes need only a
+resubmit; rebuild the image only when the environment changes.
+
+## Before submitting
+Set `ACCT` (accounting tag) and `AE_USER` (albert.einstein username) at the top of both `.sub` files.
+
+## Commands (CIT access point)
+```bash
+git clone git@github.com:Pratyusava/lisa-mbhb-ew.git && cd lisa-mbhb-ew
+apptainer build lisa-v1.sif phase1/condor/lisa.def          # ~20-30 min; add --fakeroot if refused
+pelican object put lisa-v1.sif osdf:///igwn/cit/staging/<AE_USER>/lisa-v1.sif
+cd phase1 && apptainer exec ../lisa-v1.sif python check_localizer.py   # checks the image, writes cache/distance_table.npz
+cd condor && mkdir -p logs ../results/pp ../results/testb_cloud
+
+condor_submit -a N=1 testb_cloud.sub      # one test job; condor_q -hold if it stalls
+condor_submit testb_cloud.sub             # after ../results/testb_cloud/ev_00.npz is back
+condor_submit pp.sub
+
+cd .. && apptainer exec ../lisa-v1.sif python testb_cloud.py collect   # -> results/testb_cloud_table.txt
+apptainer exec ../lisa-v1.sif python pp.py collect                    # -> results/pp_table.txt, pp_summary.npz
+```
+
+## Notes
+- OSDF staging is write-once: a rebuilt image goes to a new name (`lisa-v2.sif`); update `container_image` in the `.sub` files.
+- A failed job returns nothing; resubmit only the missing indices.
+- Each output records whether Eryn converged; `pp.py collect` reports the count.

@@ -1,0 +1,28 @@
+# Test B with the template cloud, one event per job (testb_cloud.py). From phase1/condor:  condor_submit testb_cloud.sub   (one test job: condor_submit -a N=1 testb_cloud.sub)
+# Set ACCT (accounting tag) and AE_USER (albert.einstein username); the image is on OSDF staging.
+ACCT    = CHANGE_ME
+AE_USER = CHANGE_ME
+N       = 12
+
+universe           = container
+container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v1.sif
+use_oauth_services = scitokens
+requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF
+
+executable              = run.sh
+arguments               = testb_cloud $(Process) 16
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = ../localizer.py, ../testb_cloud.py, ../cache
+transfer_output_files   = out.npz
+transfer_output_remaps  = "out.npz = ../results/testb_cloud/ev_$INT(Process,%02d).npz"
+
+request_cpus     = 16
+request_memory   = 16GB
+request_disk     = 8GB
+accounting_group = $(ACCT)
+
+output = logs/testb_cloud.$(Process).out
+error  = logs/testb_cloud.$(Process).err
+log    = logs/testb_cloud.log
+queue $(N)
