@@ -3,7 +3,8 @@
 1. The two-amplitude basis reproduces BBHx's full signal (expect ~1e-12).
 2. Chunked vs exact likelihood terms B, M at four skies: error falls as W^2 (0.5, 1, 2 d chunks).
 3. Quadrature convergence of the marginalized map, 16/32/64 vs 128 nodes (nside 16).
-Usage: python check_localizer.py   (about 1 min)
+4. Adaptive multi-order map (eps 3e-4) vs eps 3e-5; FITS round trip.
+Usage: python check_localizer.py   (about 2 min)
 """
 import healpy as hp
 import numpy as np
@@ -20,8 +21,8 @@ def main():
     ev = L.Event(model, s, lead=7 * L.DAY, noise_seed=7)
     print(f"event: {len(ev.f)} bins, {ev.f[0] * 1e3:.3f}-{ev.f[-1] * 1e3:.3f} mHz, SNR {ev.snr():.1f}")
 
-    F, phiR = model.transfer(ev.f, ev.tf, np.array([s.lam]), np.array([s.beta]))
-    G = np.conj(F[:, :, 0]) * np.exp(-1j * phiR[0]) * ev.h0
+    F, phiR = model.transfer(ev.f, ev.tmpl.tf, np.array([s.lam]), np.array([s.beta]))
+    G = np.conj(F[:, :, 0]) * np.exp(-1j * phiR[0]) * ev.tmpl.h0
     h = np.einsum("j,jcf->cf", L.basis_amplitudes(s), G)
     print(f"1. basis reconstruction: rel. error {np.linalg.norm(h - ev.h) / np.linalg.norm(ev.h):.1e}")
 
@@ -37,11 +38,28 @@ def main():
     lam, beta = L.sky_grid(nside)
     B, Mm = L.exact_terms(ev, lam, beta, dd)
     dtab = L.DistanceTable()
-    ref = L.normalize(L.marginalize(B, Mm, dtab, 128, 128))
+    ref = L.normalize(L.marginalize(B, Mm, dtab, 128, n_coarse=0))
     for n in (16, 32, 64):
-        p = L.normalize(L.marginalize(B, Mm, dtab, n, n))
+        p = L.normalize(L.marginalize(B, Mm, dtab, n, n_coarse=0))
         print(f"3. {n}x{n} nodes: sum|p - p(128)| = {np.abs(p - ref).sum():.1e}, "
               f"A90 {L.area_stats(p, hp.nside2pixarea(nside, True), 0)['a90']:.0f} deg^2")
+
+    ch = L.Chunks(ev, L.DAY)
+    fn = lambda la, be: L.marginalize(*L.chunk_terms(ch, la, be, dd), dtab)
+    u, _, p = L.adaptive_map(fn)
+    ur, _, pr = L.adaptive_map(fn, eps=3e-5)
+    st, sr = L.moc_stats(u, p, s.lam, s.beta), L.moc_stats(ur, pr, s.lam, s.beta)
+    tv = 0.5 * np.abs(L.flatten(u, p, 256) - L.flatten(ur, pr, 256)).sum()
+    print(f"4. adaptive map: {st['n_pix']} px (max order {st['max_order']}), A90 {st['a90']:.1f} vs {sr['a90']:.1f} deg^2, "
+          f"truth credible level {st['p_cum_true']:.3f} vs {sr['p_cum_true']:.3f}, TV {tv:.3f}")
+    import tempfile
+    from astropy.table import Table
+    with tempfile.TemporaryDirectory() as d:
+        L.write_fits(f"{d}/m.fits", u, p)
+        t = Table.read(f"{d}/m.fits")
+        back = np.asarray(t["PROBDENSITY"]) * L.uniq_area(np.asarray(t["UNIQ"]))
+        print(f"4. FITS round trip: max |p - p_read| {np.abs(back - p).max():.1e}, sum {back.sum():.6f}, "
+              f"COORDSYS {t.meta.get('COORDSYS')}")
 
 
 if __name__ == "__main__":

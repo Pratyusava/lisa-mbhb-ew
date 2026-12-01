@@ -1,7 +1,7 @@
 """Phase 1 localizer: chunked-response sky likelihood (BAYESTAR-style) and the exact-response reference.
 
 Signal model, (2,2) only, A and E (BBHx FD TDI-1 response, equal-arm orbits). For one sky (lam, beta), BBHx's
-transfer function is linear in two complex amplitudes (checked to 1e-15):
+transfer function is linear in two complex amplitudes (checked to ~1e-12, check_localizer.py):
     T_c(iota, psi, phi) = a1 F1_c + a2 F2_c,  F1 = T(iota=0, psi=phi=0),  F2 = T(iota=pi, psi=phi=0),
     a1 = ((1+cos i)/2)^2 exp(2i(phi-psi)),  a2 = ((1-cos i)/2)^2 exp(2i(phi+psi)).
 BBHx's signal is conj(T A exp(i(Psi + phiR))), phiR = 2 pi f tau(t(f)) the LISA-SSB delay phase. Hence
@@ -139,9 +139,9 @@ class Event:
         f_hi = fl[tl <= t_end].max() * 1.001
         df = 1.0 / T_DATA
         f = np.arange(np.ceil(self.f_cut / df), np.floor(f_hi / df) + 1) * df
-        h0, tf = self.model.chirp(s, f)
+        _, tf = self.model.chirp(s, f)
         keep = (tf <= t_end) & (tf >= t_start)
-        self.f, self.h0, self.tf, self.df = f[keep], h0[keep], tf[keep], df
+        self.f, self.df = f[keep], df
         self.S = psd_AE(self.f)
         self.W = 4 * df / self.S                           # (2, L): (a|b) = Re sum_c sum_f W conj(a) b
         self.h = self.model.signal(s, self.f)
@@ -156,21 +156,34 @@ class Event:
             d += sig * (rng.standard_normal(d.shape) + 1j * rng.standard_normal(d.shape))
         self.d = d
         self.wd = self.W * np.conj(d)                      # (2, L)
-        self.w_snr = (self.W * np.abs(self.h0) ** 2).sum(0)  # sky-independent SNR^2 density of the chirp
+        self.tmpl = Template(self, s)                      # template at the true intrinsics
 
     def snr(self):
         return np.sqrt((self.W * np.abs(self.h) ** 2).sum())
 
-    def tau_bar(self, lam, beta):
+    def tau_bar(self, lam, beta, tmpl=None):
         """SNR-weighted LISA-SSB delay (n,) at skies (lam, beta), from the full response."""
-        _, phiR = self.model.transfer(self.f, self.tf, np.atleast_1d(lam), np.atleast_1d(beta))
-        return (phiR / (2 * np.pi * self.f) * self.w_snr).sum(1) / self.w_snr.sum()
+        t = tmpl or self.tmpl
+        _, phiR = self.model.transfer(self.f, t.tf, np.atleast_1d(lam), np.atleast_1d(beta))
+        return (phiR / (2 * np.pi * self.f) * t.w_snr).sum(1) / t.w_snr.sum()
+
+
+class Template:
+    """Sky-independent (2,2) chirp of one set of intrinsics on an event's frequency grid: h0 at D0 (zero where the
+    template's t(f) is outside the data window), t(f), and its SNR^2 density w_snr (both channels, unit response)."""
+
+    def __init__(self, ev, src):
+        self.src = src
+        h0, tf = ev.model.chirp(src, ev.f)
+        inwin = (tf <= src.t_ref - ev.lead) & (tf >= src.t_ref - T_DATA)
+        self.h0, self.tf = np.where(inwin, h0, 0.0), tf
+        self.w_snr = (ev.W * np.abs(self.h0) ** 2).sum(0)
 
 
 def delta_grid(ev, center=0.0, half_width=None, step=None):
     """Detector-frame arrival-time grid around center (the trigger's arrival time; for injections the true
     tau_bar), step width/3 and half-width 8 width, width = 1-sigma at fixed sky from the chirp's frequency spread."""
-    w = ev.w_snr / ev.w_snr.sum()
+    w = ev.tmpl.w_snr / ev.tmpl.w_snr.sum()
     sig_f = np.sqrt((w * (ev.f - (w * ev.f).sum()) ** 2).sum())
     width = 1.0 / (2 * np.pi * sig_f * max(ev.snr(), 1.0))  # 1-sigma of delta_det at fixed sky
     step = step or width / 3
@@ -181,17 +194,19 @@ def delta_grid(ev, center=0.0, half_width=None, step=None):
 
 # ---------------------------------------------------------------- likelihood terms per pixel
 
-def exact_terms(ev, lam, beta, ddet):
-    """B (n, n_delta, 2) and M (n, 2, 2) from the full time-dependent response at every bin."""
+def exact_terms(ev, lam, beta, ddet, tmpl=None):
+    """B (n, n_delta, 2) and M (n, 2, 2) from the full time-dependent response at every bin (template tmpl,
+    default the event's true intrinsics)."""
+    t = tmpl or ev.tmpl
     n = len(lam)
     B, M = np.empty((n, len(ddet), 2), complex), np.empty((n, 2, 2), complex)
     E = np.exp(-2j * np.pi * ev.f[:, None] * ddet[None, :])   # (L, n_delta)
-    w = ev.w_snr / ev.w_snr.sum()
+    w = ev.tmpl.w_snr / ev.tmpl.w_snr.sum()                               # tau_bar from the base template
     for a in range(0, n, BATCH):
         sl = slice(a, min(a + BATCH, n))
-        F, phiR = ev.model.transfer(ev.f, ev.tf, lam[sl], beta[sl])
+        F, phiR = ev.model.transfer(ev.f, t.tf, lam[sl], beta[sl])
         tb = (phiR / (2 * np.pi * ev.f) * w).sum(1)                       # tau_bar per pixel
-        G = np.conj(F) * (np.exp(-1j * phiR) * ev.h0)[None, None]          # (2 j, 2 c, nb, L)
+        G = np.conj(F) * (np.exp(-1j * phiR) * t.h0)[None, None]           # (2 j, 2 c, nb, L)
         for j in range(2):
             Y = (ev.wd[:, None, :] * G[j]).sum(0) * np.exp(2j * np.pi * ev.f * tb[:, None])
             B[sl, :, j] = Y @ E
@@ -201,68 +216,255 @@ def exact_terms(ev, lam, beta, ddet):
 
 @dataclass
 class Chunks:
-    """Chunks of one event: bin membership, SNR-weighted reference time t_k and frequency f_k, weights w_k, and the
-    sky-independent z-series tables. Chunks with less than min_frac of the chirp's SNR^2 are dropped."""
+    """Chunk layout of one event, set by the base template (the event's true intrinsics or the trigger's): bin
+    membership, SNR-weighted reference time t_k and frequency f_k, and weights w_k. Chunks with less than min_frac of
+    the base chirp's SNR^2 are dropped. Other templates (the cloud) reuse the layout and the response tables."""
     ev: Event
     length: float                                          # chunk length [s]; the last chunk ends at t_end
-    min_frac: float = 1e-6                                 # drop chunks with less of the chirp's SNR^2
+    min_frac: float = 1e-6
 
     def __post_init__(self):
-        ev = self.ev
+        ev, b = self.ev, self.ev.tmpl
         t_end = ev.truth.t_ref - ev.lead
-        k = np.floor((t_end - ev.tf) / self.length).astype(int)           # 0 = last chunk
-        ks, tot = [], ev.w_snr.sum()
+        k = np.floor((t_end - b.tf) / self.length).astype(int)            # 0 = last chunk
+        ks, tot = [], b.w_snr.sum()
         for kk in np.unique(k):
-            m = k == kk
-            if ev.w_snr[m].sum() >= self.min_frac * tot:
+            m = (k == kk) & (b.w_snr > 0)
+            if b.w_snr[m].sum() >= self.min_frac * tot:
                 ks.append(np.flatnonzero(m))
         self.idx = ks
-        w = [ev.w_snr[i] for i in ks]
-        self.t_k = np.array([(wi * ev.tf[i]).sum() / wi.sum() for wi, i in zip(w, ks)])
+        w = [b.w_snr[i] for i in ks]
+        self.t_k = np.array([(wi * b.tf[i]).sum() / wi.sum() for wi, i in zip(w, ks)])
         self.f_k = np.array([(wi * ev.f[i]).sum() / wi.sum() for wi, i in zip(w, ks)])
         self.w_k = np.array([wi.sum() for wi in w]) / tot
 
-    def z_tables(self, x_lo, x_hi, acc=400):
-        """Demodulated z_ck on uniform x grids: list of (x0, dx, y (2, nx)) per chunk."""
-        ev, out = self.ev, []
+    def response(self, lam, beta):
+        """Frozen basis responses conj(F) (2, 2, n, K) and delays tau_k - tau_bar (n, K) at the chunk times."""
+        F, phiR = self.ev.model.transfer(self.f_k, self.t_k, lam, beta)
+        tau = phiR / (2 * np.pi * self.f_k)
+        return F, tau - ((tau * self.w_k).sum(1) / self.w_k.sum())[:, None]
+
+    def z_tables(self, tmpl, x_lo, x_hi, acc=400):
+        """Demodulated z_ck of template tmpl on uniform x grids: (x0, h (K,), nx (K,), Y (K, 2, nx_max))."""
+        ev, tabs = self.ev, []
         for i, fk in zip(self.idx, self.f_k):
-            q = (ev.f[i] / fk) ** 2
-            a = ev.wd[:, i] * q * ev.h0[i]                                 # (2, Li)
+            a = ev.wd[:, i] * (ev.f[i] / fk) ** 2 * tmpl.h0[i]             # (2, Li)
             bw = max(np.abs(ev.f[i] - fk).max(), 1e-12)
             nx = int(np.clip(np.ceil((x_hi - x_lo) * acc * bw), 2, 20000)) + 1
             x = np.linspace(x_lo, x_hi, nx)
-            y = a @ np.exp(-2j * np.pi * (ev.f[i, None] - fk) * x[None, :])  # (2, nx)
-            out.append((x_lo, x[1] - x[0], y))
-        return out
+            tabs.append((x[1] - x[0], a @ np.exp(-2j * np.pi * (ev.f[i, None] - fk) * x[None, :])))
+        nx = np.array([y.shape[1] for _, y in tabs])
+        Y = np.zeros((len(tabs), 2, nx.max()), complex)
+        for k, (_, y) in enumerate(tabs):
+            Y[k, :, :y.shape[1]] = y
+        return x_lo, np.array([h for h, _ in tabs]), nx, Y
 
-    def s_ck(self):
+    def s_ck(self, tmpl):
         ev = self.ev
-        return np.array([[(ev.W[c, i] * (ev.f[i] / fk) ** 4 * np.abs(ev.h0[i]) ** 2).sum() for c in range(2)]
+        return np.array([[(ev.W[c, i] * (ev.f[i] / fk) ** 4 * np.abs(tmpl.h0[i]) ** 2).sum() for c in range(2)]
                          for i, fk in zip(self.idx, self.f_k)])          # (K, 2)
 
 
-def chunk_terms(ch, lam, beta, ddet):
-    """B (n, n_delta, 2) and M (n, 2, 2) from the chunked, frozen response."""
-    ev, n = ch.ev, len(lam)
-    F, phiR = ev.model.transfer(ch.f_k, ch.t_k, lam, beta)                 # (2, 2, n, K), (n, K)
-    tau = phiR / (2 * np.pi * ch.f_k)                                      # (n, K)
-    tau_bar = (tau * ch.w_k).sum(1) / ch.w_k.sum()
-    dx = tau - tau_bar[:, None]
-    tabs = ch.z_tables(dx.min() + ddet.min() - 1.0, dx.max() + ddet.max() + 1.0)
-    B = np.zeros((n, len(ddet), 2), complex)
-    for k, (x0, h, y) in enumerate(tabs):
-        x = dx[:, k, None] + ddet[None, :]                                 # (n, n_delta)
-        p = (x - x0) / h
-        i0 = np.clip(np.floor(p).astype(int), 0, y.shape[1] - 2)
-        t = p - i0
-        carrier = np.exp(-2j * np.pi * ch.f_k[k] * x)
-        for c in range(2):
-            z = ((1 - t) * y[c, i0] + t * y[c, i0 + 1]) * carrier
-            for j in range(2):
-                B[..., j] += np.conj(F[j, c, :, k])[:, None] * z
-    s = ch.s_ck()                                                          # (K, 2)
-    M = np.einsum("kc,icnk,jcnk->nij", s, F, np.conj(F))
+@njit(parallel=True, fastmath=True, cache=True)
+def _chunk_accumulate(dx, ddet, x0, h, nx, Y, fk, Fc):
+    """B[n, d, j] = sum_{c,k} Fc[j, c, n, k] y_ck(x) exp(-2 pi i f_k x), x = dx[n, k] + ddet[d], y linear-interpolated.
+
+    Y (K, 2, nx_max) demodulated tables on x0 + h[k] * i; Fc = conj(F)."""
+    n, K = dx.shape
+    nd = len(ddet)
+    B = np.zeros((n, nd, 2), np.complex128)
+    for p in prange(n):
+        for k in range(K):
+            for d in range(nd):
+                x = dx[p, k] + ddet[d]
+                u = (x - x0) / h[k]
+                i = min(max(int(np.floor(u)), 0), nx[k] - 2)
+                t = u - i
+                car = np.exp(-2j * np.pi * fk[k] * x)
+                z0 = ((1 - t) * Y[k, 0, i] + t * Y[k, 0, i + 1]) * car
+                z1 = ((1 - t) * Y[k, 1, i] + t * Y[k, 1, i + 1]) * car
+                B[p, d, 0] += Fc[0, 0, p, k] * z0 + Fc[0, 1, p, k] * z1
+                B[p, d, 1] += Fc[1, 0, p, k] * z0 + Fc[1, 1, p, k] * z1
+    return B
+
+
+def chunk_terms(ch, lam, beta, ddet, tmpl=None, resp=None):
+    """B (n, n_delta, 2) and M (n, 2, 2) from the chunked, frozen response, for template tmpl (default: the event's
+    true intrinsics). resp = ch.response(lam, beta) can be passed to share it between templates."""
+    tmpl = tmpl or ch.ev.tmpl
+    F, dx = resp if resp is not None else ch.response(lam, beta)
+    x0, h, nx, Y = ch.z_tables(tmpl, dx.min() + ddet.min() - 1.0, dx.max() + ddet.max() + 1.0)
+    B = _chunk_accumulate(np.ascontiguousarray(dx), ddet, x0, h, nx, Y, ch.f_k, np.ascontiguousarray(np.conj(F)))
+    M = np.einsum("kc,icnk,jcnk->nij", ch.s_ck(tmpl), F, np.conj(F))
     return B, M
+
+
+# ---------------------------------------------------------------- template cloud (intrinsics)
+# Intrinsics theta = (lnMc, q, chi1, chi2), uniform prior inside BOUNDS. cloud_quadrature converges when the intrinsic
+# posterior is broad and smooth (tested: SNR 10, 14 d out; effective nodes >~ 50). At SNR ~25 the posterior is thin,
+# curved and can touch the spin bound: the quadrature does not converge there (its info['ess'] drops to 1-30).
+# A sampler-based cloud (Eryn) is the reference for that regime.
+
+FD_STEPS = np.array([1e-7, 1e-5, 1e-4, 1e-4])               # central-difference steps (as Phase 0 Test D)
+PRIOR_SIGMA = np.array([np.inf, 0.3, 0.58, 0.58])            # Gaussian prior widths for whitening (Phase 0)
+BOUNDS = np.array([[-np.inf, np.inf], [0.02, 1.0], [-0.99, 0.99], [-0.99, 0.99]])
+
+
+def intrinsics(src):
+    M = src.m1 + src.m2
+    q = src.m2 / src.m1
+    return np.array([np.log(M * (q / (1 + q) ** 2) ** 0.6), q, src.chi1, src.chi2])
+
+
+def with_intrinsics(src, th):
+    lnMc, q = th[0], min(th[1], 1.0)
+    M = np.exp(lnMc) * (1 + q) ** 1.2 / q ** 0.6
+    return Source(**{**src.__dict__, "m1": M / (1 + q), "m2": M * q / (1 + q), "chi1": th[2], "chi2": th[3]})
+
+
+def chirp_fisher(ev, src, snr):
+    """Fisher matrix of (lnMc, q, chi1, chi2, t_c) for the sky-independent chirp with a free complex amplitude
+    (projected out), normalized to optimal SNR snr. Unit response in both channels: the sky enters weeks out mainly
+    through slow amplitude/phase modulation, which the cloud's widening factor covers."""
+    th0 = intrinsics(src)
+    h0 = Template(ev, src).h0
+    d = []
+    for i, st in enumerate(FD_STEPS):
+        e = np.zeros(4)
+        e[i] = st
+        d.append((Template(ev, with_intrinsics(src, th0 + e)).h0 - Template(ev, with_intrinsics(src, th0 - e)).h0)
+                 / (2 * st))
+    d.append(-2j * np.pi * ev.f * h0)                                      # d/dt_c
+    d += [h0, 1j * h0]                                                     # complex amplitude (nuisance)
+    D = np.array(d)
+    w = (ev.W).sum(0)
+    G = np.real(np.einsum("if,jf,f->ij", np.conj(D), D, w))
+    G *= snr ** 2 / G[5, 5]
+    a, b = slice(0, 5), slice(5, 7)
+    return G[a, a] - G[a, b] @ np.linalg.solve(G[b, b], G[b, a])
+
+
+def best_arrival(ch, tmpl, lam, beta, center, half_width, step, resp=None):
+    """Arrival time (delta_det) maximizing the F-statistic B^H M^-1 B of template tmpl over a wide grid, at a few
+    sky pixels (lam, beta): locates each cloud member on the Mc-t_c ridge without a Fisher prediction."""
+    dd = center + np.arange(-half_width, half_width + step, step)
+    B, M = chunk_terms(ch, lam, beta, dd, tmpl=tmpl, resp=resp)
+    F = 0.5 * np.einsum("ndi,nij,ndj->nd", B, np.linalg.inv(M), np.conj(B)).real   # F = B^T M^-1 B* / 2
+    i = np.unravel_index(F.argmax(), F.shape)
+    return dd[i[1]], F[i]
+
+
+def cloud_quadrature(ch, dd0, dtab, uniq, center_src, snr, n_gh=3, coarse_order=4, top=16, max_pix=512, hstep=0.5,
+                  maxiter=400):
+    """Sky ln L on pixels uniq, marginalized over the intrinsics by Gauss-Hermite quadrature on the posterior's axes.
+
+    1. Target: ln Z(theta) = ln sum_pix area * L(theta, pix) over the coarse pixels holding the base map's mass (the
+       intrinsic posterior up to the uniform prior); each template's arrival-time grid has dd0's step and length and is
+       centred, on dd0's lattice, at its F-statistic peak over a wide window.
+    2. Maximize ln Z with Nelder-Mead in coordinates whitened by the chirp Fisher matrix with the q/spin priors.
+    3. Hessian of -ln Z there by central differences (step hstep in whitened units) -> axes and widths.
+    4. Tensor rule around the peak, n_gh nodes per axis: Gauss-Hermite (importance-weighted, w e^{x^2/2}) along
+       likelihood-limited axes, Gauss-Legendre over the prior box (clipped to +-4 sigma) along prior-limited ones;
+       zero weight outside BOUNDS; members evaluated on the coarse pixels; the fine map gets ln L_cloud - ln L_base of the parent pixel.
+    Returns (ln L on uniq, info dict).
+    """
+    import itertools
+    from scipy.optimize import minimize
+    lam, beta = uniq_lam_beta(uniq)
+    order, ipix = uniq_order_ipix(uniq)
+    base = marginalize(*chunk_terms(ch, lam, beta, dd0), dtab)
+    nc = 12 * 4 ** coarse_order
+    cl, cb = uniq_lam_beta(4 * 4 ** coarse_order + np.arange(nc))
+    area_c = uniq_area(4 * 4 ** coarse_order + np.arange(nc))
+    resp = ch.response(cl, cb)
+    ln0 = marginalize(*chunk_terms(ch, cl, cb, dd0, resp=resp), dtab)
+    p0 = np.exp(ln0 - ln0.max())
+    srt = np.argsort(p0)[::-1]
+    keep = srt[:min(max_pix, np.searchsorted(np.cumsum(p0[srt]) / p0.sum(), 0.999) + 1)]
+    sub_k = (resp[0][:, :, keep], resp[1][keep])
+    best = srt[:top]
+    sub_b = (resp[0][:, :, best], resp[1][best])
+    G = chirp_fisher(ch.ev, center_src, snr)
+    Gi = G.copy()
+    Gi[np.arange(4), np.arange(4)] += 1 / PRIOR_SIGMA ** 2
+    C = np.linalg.inv(Gi)
+    Lw = np.linalg.cholesky(C[:4, :4])
+    step, c0 = dd0[1] - dd0[0], 0.5 * (dd0[0] + dd0[-1])
+    wide = min(8 * np.sqrt(C[4, 4]), 3 * 86400.0)
+    th0 = intrinsics(center_src)
+    cache = {}
+
+    def member(th):
+        t = Template(ch.ev, with_intrinsics(center_src, th))
+        cc, _ = best_arrival(ch, t, cl[best], cb[best], c0, wide, max(step, wide / 4000), resp=sub_b)
+        return t, c0 + np.round((cc - c0) / step) * step
+
+    def lnz(u):
+        key = tuple(np.round(u, 10))
+        if key not in cache:
+            th = th0 + Lw @ u
+            if np.any(th < BOUNDS[:, 0]) or np.any(th > BOUNDS[:, 1]):
+                cache[key] = -np.inf
+            else:
+                t, cc = member(th)
+                ln = marginalize(*chunk_terms(ch, cl[keep], cb[keep], cc - c0 + dd0, tmpl=t, resp=sub_k), dtab)
+                cache[key] = np.logaddexp.reduce(ln + np.log(area_c[keep]))
+        return cache[key]
+
+    res = minimize(lambda u: -lnz(u), np.zeros(4), method="Nelder-Mead",
+                   options=dict(initial_simplex=np.vstack([np.zeros(4), 0.5 * np.eye(4)]), xatol=0.02, fatol=0.01,
+                                maxiter=maxiter))
+    u0, f0 = res.x, -res.fun
+    H = np.zeros((4, 4))
+    e = np.eye(4) * hstep
+    for i in range(4):
+        for j in range(i, 4):
+            if i == j:
+                H[i, i] = -(lnz(u0 + e[i]) - 2 * f0 + lnz(u0 - e[i])) / hstep ** 2
+            else:
+                H[i, j] = H[j, i] = -(lnz(u0 + e[i] + e[j]) - lnz(u0 + e[i] - e[j]) - lnz(u0 - e[i] + e[j])
+                                      + lnz(u0 - e[i] - e[j])) / (4 * hstep ** 2)
+    H = np.where(np.isfinite(H), H, 0.0)
+    ev_, V = np.linalg.eigh(0.5 * (H + H.T))
+    thp = th0 + Lw @ u0
+    xh, wh = np.polynomial.hermite_e.hermegauss(n_gh)
+    xl, wl = np.polynomial.legendre.leggauss(n_gh)
+    sig, axes_x, axes_lw, kind = np.empty(4), [], [], []
+    for i in range(4):
+        d = Lw @ V[:, i]                                                   # theta change per unit along axis i
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = np.concatenate([(BOUNDS[:, 1] - thp) / d, (BOUNDS[:, 0] - thp) / d])
+        hi, lo = r[r > 0].min(), r[r < 0].max()                            # box extent along the axis
+        sig[i] = 1 / np.sqrt(ev_[i]) if ev_[i] > 0 else np.inf
+        if 3 * sig[i] < min(hi, -lo):                                      # likelihood-limited: Gauss-Hermite
+            axes_x.append(sig[i] * xh)
+            axes_lw.append(np.log(wh) + 0.5 * xh ** 2)
+            kind.append("H")
+        else:                                                              # prior-limited: Gauss-Legendre over the box
+            a_, b_ = max(lo, -4 * sig[i]), min(hi, 4 * sig[i])
+            axes_x.append(a_ + (b_ - a_) * (xl + 1) / 2)
+            axes_lw.append(np.log(wl * (b_ - a_) / 2) - np.log(sig[i] if np.isfinite(sig[i]) else 1.0))
+            kind.append("L")
+    acc, pts = [], []
+    for idx in itertools.product(range(n_gh), repeat=4):
+        x = np.array([axes_x[i][k] for i, k in enumerate(idx)])
+        u = u0 + V @ x
+        th = th0 + Lw @ u
+        if np.any(th < BOUNDS[:, 0]) or np.any(th > BOUNDS[:, 1]):
+            continue
+        t, cc = member(th)
+        ln = marginalize(*chunk_terms(ch, cl, cb, cc - c0 + dd0, tmpl=t, resp=resp), dtab)
+        acc.append(sum(axes_lw[i][k] for i, k in enumerate(idx)) + ln)
+        pts.append(th)
+    lz = np.array([np.logaddexp.reduce(a_ + np.log(area_c)) for a_ in acc])
+    wz = np.exp(lz - lz.max())
+    wz /= wz.sum()
+    lnc = np.logaddexp.reduce(np.array(acc), axis=0)
+    corr = lnc - ln0
+    parent = ipix >> (2 * (order - coarse_order))
+    return base + corr[parent], dict(theta_peak=thp, sigma=sig, axes=V, hess_eig=ev_, n_eval=len(acc),
+                                     n_opt=len(cache), lnz_peak=f0, nit=res.nit, members=np.array(pts),
+                                     kind="".join(kind), w_max=wz.max(), ess=1 / (wz ** 2).sum())
 
 
 # ---------------------------------------------------------------- marginalization
@@ -345,19 +547,30 @@ def _marg_kernel(Q, R, X, M11, M22, M12, cs, lwc, psis, lng, dr, lrm0, dlrm, ln_
     return out
 
 
-def marginalize(B, M, dtab, n_cos=64, n_psi=64):
-    """ln L per pixel (n,), marginalized over phi, D, cos i, psi and the delta grid (uniform priors).
-
-    B (n, n_delta, 2), M (n, 2, 2). Up to a pixel-independent constant. cos i: Gauss-Legendre; psi: trapezoid
-    over one period (pi/2) of the integrand. 64 x 64 nodes change the map by < 1e-4 vs 128 x 128 (SNR 12-33).
-    """
-    xc, wc = roots_legendre(n_cos)
-    psis = np.arange(n_psi) * (0.5 * np.pi / n_psi)
+def _marg(B, M, dtab, n):
+    xc, wc = roots_legendre(n)
+    psis = np.arange(n) * (0.5 * np.pi / n)
     B1, B2 = B[..., 0], B[..., 1]
     return _marg_kernel(np.abs(B1) ** 2, np.abs(B2) ** 2, B1 * np.conj(B2), M[:, 0, 0].real.copy(),
                         M[:, 1, 1].real.copy(), M[:, 0, 1].copy(), xc, np.log(wc / 2), psis, dtab.lng,
                         dtab.R[1] - dtab.R[0], dtab.LRM[0], dtab.LRM[1] - dtab.LRM[0], np.log(D0 / D_MAX),
                         dtab.R[-1])
+
+
+def marginalize(B, M, dtab, n_nodes=64, n_coarse=16, margin=25.0):
+    """ln L per pixel (n,), marginalized over phi, D, cos i, psi and the delta grid (uniform priors).
+
+    B (n, n_delta, 2), M (n, 2, 2). Up to a pixel-independent constant. cos i: Gauss-Legendre; psi: trapezoid over
+    one period (pi/2) of the integrand; n_nodes x n_nodes. 64 x 64 changes the map by < 1e-4 vs 128 x 128 (SNR 12-33).
+    Two passes: n_coarse x n_coarse everywhere, then n_nodes x n_nodes only where ln L > max - margin (elsewhere the
+    probability is < e^-25 of the peak, whatever the coarse quadrature error).
+    """
+    if not n_coarse or n_coarse >= n_nodes:
+        return _marg(B, M, dtab, n_nodes)
+    ln = _marg(B, M, dtab, n_coarse)
+    keep = ln > ln.max() - margin
+    ln[keep] = _marg(np.ascontiguousarray(B[keep]), M[keep], dtab, n_nodes)
+    return ln
 
 
 # ---------------------------------------------------------------- map summaries
@@ -375,3 +588,103 @@ def area_stats(p, pix_area_deg2, true_pix):
     a50 = (np.searchsorted(cum, 0.5) + 1) * pix_area_deg2
     rank = np.flatnonzero(order == true_pix)[0]
     return dict(a90=a90, a50=a50, searched=(rank + 1) * pix_area_deg2, p_cum_true=cum[rank])
+
+
+# ---------------------------------------------------------------- adaptive multi-order sky maps (NUNIQ)
+
+SR_TO_DEG2 = (180 / np.pi) ** 2
+
+
+def uniq_order_ipix(uniq):
+    """HEALPix order and NESTED pixel index of NUNIQ indices (uniq = 4 * 4^order + ipix)."""
+    order = (np.floor(np.log2(uniq / 4) / 2)).astype(int)
+    return order, uniq - 4 * 4 ** order
+
+
+def uniq_lam_beta(uniq):
+    import healpy as hp
+    order, ipix = uniq_order_ipix(uniq)
+    lam, beta = np.empty(len(uniq)), np.empty(len(uniq))
+    for o in np.unique(order):
+        m = order == o
+        th, lam[m] = hp.pix2ang(2 ** o, ipix[m], nest=True)
+        beta[m] = 0.5 * np.pi - th
+    return lam, beta
+
+
+def uniq_area(uniq):
+    """Pixel solid angle [sr]."""
+    return 4 * np.pi / (12 * 4.0 ** uniq_order_ipix(uniq)[0])
+
+
+def adaptive_map(lnl_fn, nside0=16, max_order=10, eps=3e-4, max_iter=12):
+    """Multi-order sky map by adaptive refinement.
+
+    lnl_fn(lam, beta) -> ln L (same additive constant for every call). Start with all pixels at nside0; then
+    repeatedly split (into their 4 NESTED children) every pixel holding more than eps of the probability, up to
+    max_order. No pixel then carries more than eps, which bounds the error of credible levels and areas whatever the
+    map's size or shape (broad maps have narrow ridges that a size-based rule misses).
+    Returns uniq (sorted), ln L at the pixel centres, and the normalized probability per pixel.
+    """
+    o0 = int(np.log2(nside0))
+    uniq = 4 * 4 ** o0 + np.arange(12 * 4 ** o0)
+    lnl = lnl_fn(*uniq_lam_beta(uniq))
+    for _ in range(max_iter):
+        lp = lnl + np.log(uniq_area(uniq))
+        p = np.exp(lp - lp.max())
+        p /= p.sum()
+        split = np.flatnonzero((p > eps) & (uniq_order_ipix(uniq)[0] < max_order))
+        if len(split) == 0:
+            break
+        children = (4 * uniq[split][:, None] + np.arange(4)[None]).ravel()
+        keep = np.ones(len(uniq), bool)
+        keep[split] = False
+        uniq = np.concatenate([uniq[keep], children])
+        lnl = np.concatenate([lnl[keep], lnl_fn(*uniq_lam_beta(children))])
+    s = np.argsort(uniq)
+    uniq, lnl = uniq[s], lnl[s]
+    lp = lnl + np.log(uniq_area(uniq))
+    p = np.exp(lp - lp.max())
+    return uniq, lnl, p / p.sum()
+
+
+def moc_stats(uniq, prob, lam_true, beta_true):
+    """90% and 50% areas, searched area (deg^2) and the credible level of the true position, multi-order map."""
+    import healpy as hp
+    area = uniq_area(uniq)
+    idx = np.argsort(prob / area)[::-1]
+    cum = np.cumsum(prob[idx])
+    acum = np.cumsum(area[idx]) * SR_TO_DEG2
+    order, ipix = uniq_order_ipix(uniq)
+    hit = np.zeros(len(uniq), bool)
+    for o in np.unique(order):
+        tp = hp.ang2pix(2 ** o, 0.5 * np.pi - beta_true, lam_true, nest=True)
+        hit |= (order == o) & (ipix == tp)
+    rank = np.flatnonzero(hit[idx])[0]
+    return dict(a90=acum[np.searchsorted(cum, 0.9)], a50=acum[np.searchsorted(cum, 0.5)], searched=acum[rank],
+                p_cum_true=cum[rank], n_pix=len(uniq), max_order=int(order.max()))
+
+
+def flatten(uniq, prob, nside):
+    """Probability per pixel of a single-resolution NESTED map (for plotting and comparisons)."""
+    order, ipix = uniq_order_ipix(uniq)
+    o = int(np.log2(nside))
+    out = np.zeros(12 * nside ** 2)
+    for oo in np.unique(order):
+        m = order == oo
+        if oo <= o:                                        # coarse pixel: spread over its descendants
+            k = 4 ** (o - oo)
+            np.add.at(out, (ipix[m][:, None] * k + np.arange(k)[None]).ravel(), np.repeat(prob[m] / k, k))
+        else:                                              # fine pixel: add into its ancestor
+            np.add.at(out, ipix[m] >> (2 * (oo - o)), prob[m])
+    return out
+
+
+def write_fits(path, uniq, prob, **header):
+    """Multi-order sky map in the BAYESTAR/LIGO format (UNIQ, PROBDENSITY [sr^-1]); coordinates are ECLIPTIC."""
+    from astropy.table import Table
+    t = Table([uniq.astype(np.int64), prob / uniq_area(uniq)], names=["UNIQ", "PROBDENSITY"])
+    t["PROBDENSITY"].unit = "sr-1"
+    t.meta.update(PIXTYPE="HEALPIX", ORDERING="NUNIQ", COORDSYS="E", INDXSCHM="EXPLICIT",
+                  MOCORDER=int(uniq_order_ipix(uniq)[0].max()), CREATOR="lisa-mbhb-ew phase1", **header)
+    t.write(path, format="fits", overwrite=True)
