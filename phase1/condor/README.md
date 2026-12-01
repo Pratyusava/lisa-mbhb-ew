@@ -7,8 +7,8 @@ OSDF, container universe, code and inputs sent with each job, results returned b
 |---|---|
 | `lisa.def` | Image: Python 3.12 + gfortran/LAPACKE, then `env.sh` installs the pinned stack at `/opt/lisa/src/venv` |
 | `run.sh` | Runs inside the container in the job sandbox; one event; result returned as `out.npz` |
-| `testb_cloud.sub` | Test B with the template cloud: 12 jobs, 16 CPUs, ~15-30 min each -> `../results/testb_cloud/ev_XX.npz` |
-| `pp.sub` | P-P test: 600 jobs (one injection each), 8 CPUs, ~15-70 min each -> `../results/pp/ev_XXXXX.npz` |
+| `testb_cloud.sub` | Test B with the template cloud: 12 jobs, 8 CPUs, 32 GB, ~30-60 min each -> `../results/testb_cloud/ev_XX.npz` |
+| `pp.sub` | P-P test: 600 jobs (one injection each), 8 CPUs, 32 GB, ~15-70 min each -> `../results/pp/ev_XXXXX.npz` |
 
 Each job receives `localizer.py`, its driver and `phase1/cache/` (distance table), so code changes need only a
 resubmit; rebuild the image only when the environment changes.
@@ -16,10 +16,10 @@ resubmit; rebuild the image only when the environment changes.
 ## Before submitting
 Set `ACCT` (accounting tag) and `AE_USER` (albert.einstein username) at the top of both `.sub` files.
 
-## Commands (CIT access point)
+## Commands (CIT access point `citlogin0`)
 ```bash
 git clone git@github.com:Pratyusava/lisa-mbhb-ew.git && cd lisa-mbhb-ew
-apptainer build lisa-v1.sif phase1/condor/lisa.def          # ~20-30 min; add --fakeroot if refused
+apptainer build --mksquashfs-args "-processors 1" lisa-v1.sif phase1/condor/lisa.def   # ~30 min
 pelican object put lisa-v1.sif osdf:///igwn/cit/staging/<AE_USER>/lisa-v1.sif
 cd phase1 && apptainer exec ../lisa-v1.sif python check_localizer.py   # checks the image, writes cache/distance_table.npz
 cd condor && mkdir -p logs ../results/pp ../results/testb_cloud
@@ -33,6 +33,9 @@ apptainer exec ../lisa-v1.sif python pp.py collect                    # -> resul
 ```
 
 ## Notes
-- OSDF staging is write-once: a rebuilt image goes to a new name (`lisa-v2.sif`); update `container_image` in the `.sub` files.
+- Submit from `citlogin0`. From `ldas-pcdev12`, jobs were held: OSDF refused the job token ("permission denied") for
+  the staging image, both as `container_image` and in `transfer_input_files`.
+- OSDF staging is write-once: publish a rebuilt image as `lisa-v2.sif` and update `container_image`.
+- `--mksquashfs-args "-processors 1"`: mksquashfs cannot start one thread per core on the login nodes.
 - A failed job returns nothing; resubmit only the missing indices.
 - Each output records whether Eryn converged; `pp.py collect` reports the count.

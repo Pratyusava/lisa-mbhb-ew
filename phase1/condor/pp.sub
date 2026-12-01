@@ -1,5 +1,5 @@
 # P-P test, one injection per job (pp.py). From phase1/condor:  condor_submit pp.sub   (one test job: condor_submit -a N=1 pp.sub)
-# Set ACCT (accounting tag) and AE_USER (albert.einstein username); the image is on OSDF staging.
+# Submit from citlogin0 (see README.md). Set ACCT (accounting tag) and AE_USER (albert.einstein username).
 ACCT    = CHANGE_ME
 AE_USER = CHANGE_ME
 N       = 600
@@ -18,7 +18,7 @@ transfer_output_files   = out.npz
 transfer_output_remaps  = "out.npz = ../results/pp/ev_$INT(Process,%05d).npz"
 
 request_cpus     = 8
-request_memory   = 16GB
+request_memory   = 32GB
 request_disk     = 8GB
 accounting_group = $(ACCT)
 
