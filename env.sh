@@ -90,6 +90,7 @@ cycler==0.12.1
 Cython==3.3.2
 fonttools==4.69.1
 h5py==3.16.0
+healpy==1.20.1
 idna==3.20
 Jinja2==3.1.6
 joblib==1.6.0

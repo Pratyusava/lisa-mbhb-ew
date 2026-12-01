@@ -1,0 +1,13 @@
+Test B: chunked vs exact-response sky maps, intrinsics fixed at truth. (2,2), q = 0.5, chi = 0, cutoff 0.1 mHz, nside 32, 8 draws per point, one noise realization each.
+ratio = A90(chunked) / A90(exact); TV = total-variation distance between the maps (0 = identical, 1 = disjoint); cover = events with the truth inside the 90% region (exact / chunked).
+
+   M_det  lead  SNR   A90 exact (med, range) | chunk 0.5 d: ratio med [min, max]  TV med (max)  cover | chunk 1 d: ratio med [min, max]  TV med (max)  cover | chunk 2 d: ratio med [min, max]  TV med (max)  cover
+   2e+05    30   10       980 [   524,   2051] | 1.000 [0.990, 1.011]  0.004 (0.005)  8/8 | 0.996 [0.984, 1.000]  0.005 (0.011)  8/8 | 0.991 [0.978, 1.000]  0.006 (0.015)  8/8
+   2e+05     7   25       235 [    50,    436] | 1.000 [1.000, 1.000]  0.002 (0.006)  7/7 | 1.000 [0.992, 1.000]  0.007 (0.020)  7/7 | 1.000 [1.000, 1.022]  0.014 (0.025)  7/7
+   1e+06    14   10      6919 [  1823,  11042] | 1.002 [0.998, 1.013]  0.007 (0.009)  8/8 | 1.010 [0.994, 1.080]  0.010 (0.020)  8/8 | 1.007 [1.000, 1.090]  0.024 (0.043)  8/8
+   1e+06     3   25      2605 [    91,   4962] | 1.001 [0.970, 1.014]  0.005 (0.010)  8/8 | 1.000 [0.970, 1.037]  0.015 (0.035)  8/8 | 1.002 [0.960, 1.071]  0.026 (0.096)  8/8
+   3e+06     7   10     17687 [ 15856,  18861] | 1.000 [1.000, 1.001]  0.006 (0.013)  6/6 | 1.002 [0.999, 1.005]  0.015 (0.023)  6/6 | 1.001 [0.992, 1.010]  0.038 (0.068)  6/6
+   3e+06     1   30     10672 [  9397,  12975] | 0.999 [0.956, 1.003]  0.023 (0.050)  6/6 | 0.991 [0.846, 1.031]  0.033 (0.084)  6/6 | 0.996 [0.664, 1.075]  0.073 (0.164)  6/6
+
+Criterion (ratio in [0.5, 2], truth covered by chunked whenever covered by exact): 0.5 d: 48/48, 1 d: 48/48, 2 d: 48/48
+Mean runtime per map (nside 32): exact 105 s; chunked 0.5 d 25.2 s (346 chunks), 1 d 17.7 s (174 chunks), 2 d 14.3 s (87 chunks)
