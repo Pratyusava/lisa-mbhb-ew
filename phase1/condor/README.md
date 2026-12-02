@@ -8,13 +8,14 @@ OSDF, container universe, code and inputs sent with each job, results returned b
 | `lisa.def` | Image: Python 3.12 + gfortran/LAPACKE, then `env.sh` installs the pinned stack at `/opt/lisa/src/venv` |
 | `run.sh` | Runs inside the container in the job sandbox; one event; result returned as `out.npz` |
 | `testb_cloud.sub` | Test B with the template cloud: 12 jobs, 8 CPUs, 32 GB, ~30-60 min each -> `../results/testb_cloud/ev_XX.npz` |
+| `cadence.sub` | Map update cadence: 120 jobs (P-P injections 0-119), 4 CPUs, 8 GB, ~1-15 min each -> `../results/cadence/ev_XXXXX.npz` |
 | `pp.sub` | P-P test: 600 jobs (one injection each), 8 CPUs, 32 GB, ~15-70 min each -> `../results/pp/ev_XXXXX.npz` |
 
 Each job receives `localizer.py`, its driver and `phase1/cache/` (distance table), so code changes need only a
 resubmit; rebuild the image only when the environment changes.
 
 ## Before submitting
-Set `ACCT` (accounting tag) and `AE_USER` (albert.einstein username) at the top of both `.sub` files.
+Set `ACCT` (accounting tag) and `AE_USER` (albert.einstein username) at the top of each `.sub` file.
 
 ## Commands (CIT access point `citlogin0`)
 ```bash
@@ -28,8 +29,11 @@ condor_submit -a N=1 testb_cloud.sub      # one test job; condor_q -hold if it s
 condor_submit testb_cloud.sub             # after ../results/testb_cloud/ev_00.npz is back
 condor_submit pp.sub
 
+condor_submit cadence.sub                 # after mkdir -p ../results/cadence
+
 cd .. && apptainer exec ../lisa-v2.sif python testb_cloud.py collect   # -> results/testb_cloud_table.txt
 apptainer exec ../lisa-v2.sif python pp.py collect                    # -> results/pp_table.txt, pp_summary.npz
+apptainer exec ../lisa-v2.sif python cadence.py collect               # -> results/cadence_table.txt
 ```
 
 ## Notes
