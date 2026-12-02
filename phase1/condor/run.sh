@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs inside lisa-v1.sif in the job sandbox.  run.sh pp I N_PROC  |  run.sh testb_cloud JOB N_PROC
+# Runs inside the image (container_image) in the job sandbox.  run.sh pp I N_PROC  |  run.sh testb_cloud JOB N_PROC
 # The sandbox holds localizer.py, the driver and cache/ (distance table); the result is returned as out.npz.
 set -euo pipefail
 export HOME=$PWD MPLCONFIGDIR=$PWD NUMBA_CACHE_DIR=$PWD/numba_cache MPLBACKEND=Agg \

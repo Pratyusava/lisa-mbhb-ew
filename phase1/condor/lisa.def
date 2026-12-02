@@ -1,5 +1,6 @@
 # Apptainer image with the pinned stack from env.sh, at /opt/lisa/src/venv.
-# Build from the repo root on the access point:  apptainer build lisa-v1.sif phase1/condor/lisa.def
+# Native code built for x86-64-v2 (not -march=native), so it runs on any worker.
+# Build from the repo root on the access point (see README.md).
 Bootstrap: docker
 From: python:3.12-trixie
 
@@ -9,7 +10,7 @@ From: python:3.12-trixie
 %post
     apt-get -o APT::Sandbox::User=root update && apt-get -o APT::Sandbox::User=root install -y --no-install-recommends gfortran liblapacke-dev && rm -rf /var/lib/apt/lists/*
     export PIP_NO_CACHE_DIR=1
-    cd /opt/lisa && PYTHON=/usr/local/bin/python3.12 SRC_DIR=/opt/lisa/src ./env.sh
+    cd /opt/lisa && MARCH=x86-64-v2 PYTHON=/usr/local/bin/python3.12 SRC_DIR=/opt/lisa/src ./env.sh
 
 %environment
     export PATH=/opt/lisa/src/venv/bin:$PATH

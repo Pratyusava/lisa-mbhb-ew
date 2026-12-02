@@ -5,7 +5,7 @@ AE_USER = CHANGE_ME
 N       = 12
 
 universe           = container
-container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v1.sif
+container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v2.sif
 use_oauth_services = scitokens
 requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF
 

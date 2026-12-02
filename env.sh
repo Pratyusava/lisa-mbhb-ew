@@ -5,6 +5,7 @@
 # Usage:   ./env.sh                 # clones into ./src, venv at ./src/venv
 #          SRC_DIR=/path ./env.sh   # somewhere else
 #          PYTHON=/path/python3.12 ./env.sh
+#          MARCH=x86-64-v2 ./env.sh   # portable native code (default: -march=native)
 # Then:    source <SRC_DIR>/venv/bin/activate
 #
 # Needs: git, Python 3.12, a C++ compiler, gfortran, LAPACKE.
@@ -148,10 +149,15 @@ wrapt==2.5.2
 LOCK
 
 # ---- editable stack, in dependency order (no deps: everything is pinned above) ----
-LAPACKE="--config-settings=cmake.define.GBT_LAPACKE_DETECT_WITH=AUTO"
+# MARCH: -march for the native code (the packages default to "native"). Set a portable target, e.g.
+# MARCH=x86-64-v2, when the build machine is not the run machine (cluster images: lisa.def).
+CS=(--config-settings=cmake.define.GBT_LAPACKE_DETECT_WITH=AUTO)
+if [ -n "${MARCH:-}" ]; then
+  for v in GBT_MARCH LISATOOLS_MARCH BBHX_MARCH; do CS+=("--config-settings=cmake.define.$v=$MARCH"); done
+fi
 for dir in GPUBackendTools Eryn lisa-analysis-tools BBHx; do
   echo "==> building $dir (editable)"
-  python -m pip install -q --no-build-isolation --no-deps -e "$SRC_DIR/$dir" "$LAPACKE"
+  python -m pip install -q --no-build-isolation --no-deps -e "$SRC_DIR/$dir" "${CS[@]}"
 done
 
 # ---- check ----

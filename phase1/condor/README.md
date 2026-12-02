@@ -19,23 +19,25 @@ Set `ACCT` (accounting tag) and `AE_USER` (albert.einstein username) at the top 
 ## Commands (CIT access point `citlogin0`)
 ```bash
 git clone git@github.com:Pratyusava/lisa-mbhb-ew.git && cd lisa-mbhb-ew
-apptainer build --mksquashfs-args "-processors 1" lisa-v1.sif phase1/condor/lisa.def   # ~30 min
-pelican object put lisa-v1.sif osdf:///igwn/cit/staging/<AE_USER>/lisa-v1.sif
-cd phase1 && apptainer exec ../lisa-v1.sif python check_localizer.py   # checks the image, writes cache/distance_table.npz
+apptainer build --mksquashfs-args "-processors 1" lisa-v2.sif phase1/condor/lisa.def   # ~30 min
+pelican object put lisa-v2.sif osdf:///igwn/cit/staging/<AE_USER>/lisa-v2.sif
+cd phase1 && apptainer exec ../lisa-v2.sif python check_localizer.py   # checks the image, writes cache/distance_table.npz
 cd condor && mkdir -p logs ../results/pp ../results/testb_cloud
 
 condor_submit -a N=1 testb_cloud.sub      # one test job; condor_q -hold if it stalls
 condor_submit testb_cloud.sub             # after ../results/testb_cloud/ev_00.npz is back
 condor_submit pp.sub
 
-cd .. && apptainer exec ../lisa-v1.sif python testb_cloud.py collect   # -> results/testb_cloud_table.txt
-apptainer exec ../lisa-v1.sif python pp.py collect                    # -> results/pp_table.txt, pp_summary.npz
+cd .. && apptainer exec ../lisa-v2.sif python testb_cloud.py collect   # -> results/testb_cloud_table.txt
+apptainer exec ../lisa-v2.sif python pp.py collect                    # -> results/pp_table.txt, pp_summary.npz
 ```
 
 ## Notes
 - Submit from `citlogin0`. From `ldas-pcdev12`, jobs were held: OSDF refused the job token ("permission denied") for
   the staging image, both as `container_image` and in `transfer_input_files`.
-- OSDF staging is write-once: publish a rebuilt image as `lisa-v2.sif` and update `container_image`.
+- OSDF staging is write-once: publish a rebuilt image under a new name (`lisa-v3.sif`, ...) and update `container_image`.
+- lisa-v1.sif was built with `-march=native` and died with SIGILL (exit code 132) on older workers; lisa-v2 builds the
+  native code for x86-64-v2 (`MARCH` in env.sh).
 - `--mksquashfs-args "-processors 1"`: mksquashfs cannot start one thread per core on the login nodes.
 - Progress: timestamped stage lines stream to `logs/<name>.<Process>.out` (`tail -f` it, or `condor_tail <id>`).
 - A failed job returns nothing; resubmit only the missing indices.
