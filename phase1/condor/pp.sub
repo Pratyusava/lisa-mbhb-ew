@@ -25,4 +25,6 @@ accounting_group = $(ACCT)
 output = logs/pp.$(Process).out
 error  = logs/pp.$(Process).err
 log    = logs/pp.log
+stream_output = True
+stream_error  = True
 queue $(N)

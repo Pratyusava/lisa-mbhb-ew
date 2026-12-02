@@ -23,6 +23,7 @@ frequency f_k: F_jc(f, t(f)) ~ F_jc(f_k, t_k) (f/f_k)^2 and phiR ~ 2 pi f tau_k.
     M_ij = sum_{c,k} F_ick conj(F_jck) s_ck,  s_ck = 4 df sum_{f in k} (f/f_k)^4 |h0|^2 / S_c.
 z_ck is tabulated (demodulated by exp(2 pi i f_k x)) on a fine grid and interpolated per pixel.
 """
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -564,6 +565,11 @@ def _target_sky(th):
     return _TARGET.sky(th)
 
 
+def log(msg):
+    """Timestamped progress line (flushed, so condor_tail shows it while a job runs)."""
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
 def cloud_sampler(target, uniq, nwalkers=32, ntemps=2, burn=100, block=100, max_steps=2000, min_tau=50.0,
                   n_eff_min=400, min_kept=200, n_sky=128, n_proc=1, seed=0, lnmc_range=0.3):
     """Sky ln L on pixels uniq, marginalized over the intrinsics with samples of their posterior from Eryn.
@@ -586,6 +592,7 @@ def cloud_sampler(target, uniq, nwalkers=32, ntemps=2, burn=100, block=100, max_
     base = marginalize(*chunk_terms(ch, lam, beta, dd0), dtab)
     thp, lzp, Lw = find_peak(target)
     n_opt = target.n_eval
+    log(f"cloud: peak found after {n_opt} evaluations, ln Z {lzp:.2f}")
     lo, hi = BOUNDS[:, 0].copy(), BOUNDS[:, 1].copy()
     lm = intrinsics(target.src)[0]
     lo[0], hi[0] = lm - lnmc_range, lm + lnmc_range
@@ -613,12 +620,14 @@ def cloud_sampler(target, uniq, nwalkers=32, ntemps=2, burn=100, block=100, max_
             tau = autocorr_time(kept).max()
             n_eff = nwalkers * len(kept) / tau
             converged = len(kept) >= max(min_tau * tau, min_kept) and n_eff >= n_eff_min
+            log(f"cloud: {len(chain)} steps, tau {tau:.1f}, n_eff {n_eff:.0f}, converged {converged}")
             if converged or len(chain) >= max_steps:
                 break
             state = smp.run_mcmc(state, block, progress=False)
         step = max(1, int(np.ceil(tau)))
         ind = kept[::step].reshape(-1, 4)
         pick = ind[rng.choice(len(ind), min(n_sky, len(ind)), replace=False)]
+        log(f"cloud: sky maps for {len(pick)} samples")
         lns = np.array(pool.map(_target_sky, list(pick)) if pool is not None else [target.sky(t) for t in pick])
     finally:
         if pool is not None:

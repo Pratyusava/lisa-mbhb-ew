@@ -65,6 +65,7 @@ def run_one(job, n_proc):
     lam, beta = L.uniq_lam_beta(uniq)
     area = L.uniq_area(uniq)
 
+    L.log(f"job {job}: event ready ({len(ev.f)} bins), building target")
     tg = L.IntrinsicTarget(ch, dd, dtab, s, snr, coarse_order=ORDER)
     _, info = L.cloud_sampler(tg, uniq, n_proc=n_proc, seed=job, n_sky=N_SAMP)
     t_eryn = time.time() - t0
@@ -78,6 +79,7 @@ def run_one(job, n_proc):
 
     ln_chunk = predictive([L.marginalize(*L.chunk_terms(ch, lam, beta, d, tmpl=t, resp=tg.resp), dtab)
                            for t, d in jobs])
+    L.log(f"chunked cloud map done; exact maps for {len(jobs) + 1} templates")
     _EV, _LAM, _BETA = ev, lam, beta
     t1 = time.time()
     if n_proc > 1:

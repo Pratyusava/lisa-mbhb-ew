@@ -25,4 +25,6 @@ accounting_group = $(ACCT)
 output = logs/testb_cloud.$(Process).out
 error  = logs/testb_cloud.$(Process).err
 log    = logs/testb_cloud.log
+stream_output = True
+stream_error  = True
 queue $(N)

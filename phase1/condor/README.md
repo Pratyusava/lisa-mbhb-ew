@@ -37,5 +37,6 @@ apptainer exec ../lisa-v1.sif python pp.py collect                    # -> resul
   the staging image, both as `container_image` and in `transfer_input_files`.
 - OSDF staging is write-once: publish a rebuilt image as `lisa-v2.sif` and update `container_image`.
 - `--mksquashfs-args "-processors 1"`: mksquashfs cannot start one thread per core on the login nodes.
+- Progress: timestamped stage lines stream to `logs/<name>.<Process>.out` (`tail -f` it, or `condor_tail <id>`).
 - A failed job returns nothing; resubmit only the missing indices.
 - Each output records whether Eryn converged; `pp.py collect` reports the count.

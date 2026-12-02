@@ -64,10 +64,12 @@ def run_one(i, n_proc):
         out[f"{name}_time"] = dt
         out[f"{name}_uniq"], out[f"{name}_prob"] = uniq, prob.astype(np.float32)
 
+    L.log(f"inj {i}: event ready ({len(ev.f)} bins), truth map")
     t = time.time()
     u, _, p = L.adaptive_map(lambda la, be: L.marginalize(*L.chunk_terms(ch, la, be, dd), dtab))
     record("truth", u, p, time.time() - t)
 
+    L.log("truth map done; cloud")
     t = time.time()
     tg = L.IntrinsicTarget(ch, dd, dtab, s, snr)
     ln, info = L.cloud_sampler(tg, u, n_proc=n_proc, seed=i)
@@ -77,6 +79,7 @@ def run_one(i, n_proc):
         out[f"eryn_{k}"] = info[k]
     out["eryn_samples"] = info["samples"]
 
+    L.log("cloud done; peak map")
     t = time.time()
     tp, cc = tg.member(info["theta_peak"])
     ddp = cc - tg.c0 + dd
