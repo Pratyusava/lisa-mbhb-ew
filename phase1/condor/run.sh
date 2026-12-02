@@ -3,7 +3,8 @@
 # The sandbox holds localizer.py, the driver and cache/ (distance table); the result is returned as out.npz.
 set -euo pipefail
 export HOME=$PWD MPLCONFIGDIR=$PWD NUMBA_CACHE_DIR=$PWD/numba_cache MPLBACKEND=Agg \
-       OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=2
+       OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=2 \
+       NUMBA_THREADING_LAYER=workqueue   # GNU OpenMP (picked when present) hangs in fork()ed workers; workqueue is what runs locally
 PY=/opt/lisa/src/venv/bin/python
 case "$1" in
   pp)          $PY pp.py run "$2" 1 "$3" ;;
