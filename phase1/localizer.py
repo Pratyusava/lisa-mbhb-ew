@@ -489,9 +489,16 @@ class IntrinsicTarget:
         self.best = srt[:top]
         self.sub_k = (self.resp[0][:, :, self.keep], self.resp[1][self.keep])
         self.sub_b = (self.resp[0][:, :, self.best], self.resp[1][self.best])
-        self.C = np.linalg.inv(chirp_fisher(ch.ev, center_src, snr))
+        Fi = chirp_fisher(ch.ev, center_src, snr)
+        self.C = np.linalg.inv(Fi)
         self.step, self.c0 = dd0[1] - dd0[0], 0.5 * (dd0[0] + dd0[-1])
-        self.wide = arrival_window or min(8 * np.sqrt(self.C[4, 4]), 3 * 86400.0)
+        var_tc = self.C[4, 4]
+        if not (np.isfinite(var_tc) and var_tc > 0):       # near-degenerate q/spin directions: add their priors
+            G = Fi.copy()
+            G[np.arange(4), np.arange(4)] += 1 / PRIOR_SIGMA ** 2
+            var_tc = np.linalg.inv(G)[4, 4]
+        self.wide = arrival_window or (min(8 * np.sqrt(var_tc), 3 * 86400.0)
+                                       if np.isfinite(var_tc) and var_tc > 0 else 3 * 86400.0)
         w = ch.ev.tmpl.w_snr / ch.ev.tmpl.w_snr.sum()
         sig_f = np.sqrt((w * (ch.ev.f - (w * ch.ev.f).sum()) ** 2).sum())
         self.coarse = max(self.step, 0.25 / (2 * np.pi * sig_f))           # quarter of the F-statistic envelope width
