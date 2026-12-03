@@ -1,0 +1,31 @@
+# Sky area vs lead time on (M_src, z) (area_lead.py; Fig. 7), one source per job. From phase1/condor:
+#   condor_submit area_lead.sub   (one test job: condor_submit -a N=1 area_lead.sub)
+# Submit from citlogin0 (see README.md). Set ACCT (accounting tag) and AE_USER (albert.einstein username).
+ACCT    = CHANGE_ME
+AE_USER = CHANGE_ME
+N       = 800
+
+universe           = container
+container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v2.sif
+use_oauth_services = scitokens
+requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF
+
+executable              = run.sh
+arguments               = area_lead $(Process) 4
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = ../localizer.py, ../area_lead.py, ../cache
+transfer_output_files   = out.npz
+transfer_output_remaps  = "out.npz = ../results/area_lead/ev_$INT(Process,%05d).npz"
+
+request_cpus     = 4
+request_memory   = 8GB
+request_disk     = 8GB
+accounting_group = $(ACCT)
+
+output = logs/area_lead.$(Process).out
+error  = logs/area_lead.$(Process).err
+log    = logs/area_lead.log
+stream_output = True
+stream_error  = True
+queue $(N)

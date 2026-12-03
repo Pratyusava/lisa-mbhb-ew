@@ -9,6 +9,8 @@ OSDF, container universe, code and inputs sent with each job, results returned b
 | `run.sh` | Runs inside the container in the job sandbox; one event; result returned as `out.npz` |
 | `testb_cloud.sub` | Test B with the template cloud: 12 jobs, 8 CPUs, 32 GB, ~30-60 min each -> `../results/testb_cloud/ev_XX.npz` |
 | `cadence.sub` | Map update cadence: 120 jobs (P-P injections 0-119), 4 CPUs, 8 GB, ~1-15 min each -> `../results/cadence/ev_XXXXX.npz` |
+| `foreground.sub` | Foreground-modulation check: 600 jobs (P-P injections 0-599), 4 CPUs, 8 GB, ~1-2 min each -> `../results/foreground/ev_XXXXX.npz` |
+| `area_lead.sub` | Sky area vs lead time on (M_src, z): 800 jobs (20 cells x 40 sources), 4 CPUs, 8 GB, ~1-3 min each -> `../results/area_lead/ev_XXXXX.npz` |
 | `pp.sub` | P-P test: 600 jobs (one injection each), 8 CPUs, 32 GB, ~15-70 min each -> `../results/pp/ev_XXXXX.npz` |
 
 Each job receives `localizer.py`, its driver and `phase1/cache/` (distance table), so code changes need only a
@@ -30,10 +32,14 @@ condor_submit testb_cloud.sub             # after ../results/testb_cloud/ev_00.n
 condor_submit pp.sub
 
 condor_submit cadence.sub                 # after mkdir -p ../results/cadence
+condor_submit foreground.sub              # after mkdir -p ../results/foreground
+condor_submit area_lead.sub               # after mkdir -p ../results/area_lead
 
 cd .. && apptainer exec ../lisa-v2.sif python testb_cloud.py collect   # -> results/testb_cloud_table.txt
 apptainer exec ../lisa-v2.sif python pp.py collect                    # -> results/pp_table.txt, pp_summary.npz
 apptainer exec ../lisa-v2.sif python cadence.py collect               # -> results/cadence_table.txt
+apptainer exec ../lisa-v2.sif python foreground.py collect            # -> results/foreground_table.txt
+apptainer exec ../lisa-v2.sif python area_lead.py collect             # -> results/area_lead_table.txt
 ```
 
 ## Notes
