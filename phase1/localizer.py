@@ -10,7 +10,8 @@ BBHx's signal is conj(T A exp(i(Psi + phiR))), phiR = 2 pi f tau(t(f)) the LISA-
 Likelihood with (d|h) = Re sum_j beta_j B_j and (h|h) = beta^H M beta:
     B_j = 4 df sum_{c,f} conj(d_c) G_jc / S_c,   M_ij = 4 df sum_{c,f} conj(G_ic) G_jc / S_c.
 Marginalization (per pixel): phi analytic (Bessel I0; phi is a common phase), distance with p(D) ~ D^2 up to D_MAX
-by a 2-D table, cos i (Gauss-Legendre) and psi (periodic trapezoid) by quadrature, arrival time on a grid.
+(and, if RHO_MIN > 0, only where the optimal SNR rho = sqrt(P) D0/D >= RHO_MIN: the prior of a P-P test selected on
+optimal SNR) by a 2-D table, cos i (Gauss-Legendre) and psi (periodic trapezoid) by quadrature, arrival time on a grid.
 
 Time: the template is shifted by delta (exp(-2 pi i f delta)); per pixel delta = delta_det - tau_bar(pixel), with
 tau_bar the SNR-weighted LISA-SSB delay, so all pixels share one grid of detector-frame arrival times delta_det.
@@ -39,6 +40,7 @@ DAY = 86400.0
 GPC = 3.0856775814913673e25                                # m
 D0 = 1.0 * GPC                                             # reference distance of the basis templates
 D_MAX = 100.0 * GPC                                        # distance prior p(D) ~ D^2 on (0, D_MAX]
+RHO_MIN = 0.0                                              # optional prior cut: optimal SNR >= RHO_MIN (0 = none)
 T_DATA = 1.0 * YRSID_SI                                    # data start T_DATA before merger; df = 1 / T_DATA
 CACHE = Path(__file__).resolve().parent / "cache"
 BATCH = 64                                                 # pixels per BBHx call in the exact reference
@@ -650,43 +652,47 @@ def cloud_sampler(target, uniq, nwalkers=32, ntemps=2, burn=100, block=100, max_
 # ---------------------------------------------------------------- marginalization
 
 class DistanceTable:
-    """ln g(r, rho_min) = ln int_{rho_min}^inf rho^-4 exp(-rho^2/2) I0(r rho) d rho on a (r, ln rho_min) grid, cached.
-
-    Interpolated bilinearly inside _marg_kernel; beyond r = R[-1] the kernel adds the asymptote r^2/2 - 4.5 ln r.
+    """ln g_k(r, rho_min) = ln int_{rho_min}^inf rho^-(4+k) exp(-rho^2/2) I0(r rho) d rho, k = 0, 1, 2, on a
+    (r, ln rho_min) grid, cached. g_0 is the distance-marginalized likelihood; g_1, g_2 give E[D], E[D^2]
+    (D = D0 sqrt(P) / rho). Interpolated bilinearly inside the kernels; beyond r = R[-1] they add the asymptote
+    r^2/2 - (4.5 + k) ln r. ln rho_min reaches ln 400 so that P(D <= D_true) = g_0(r, rho_true) / g_0(r, rho_min)
+    is covered for any optimal SNR rho_true.
     """
 
     R = np.arange(0.0, 400.0001, 0.05)
-    LRM = np.linspace(np.log(1e-4), np.log(30.0), 241)
+    LRM = np.linspace(np.log(1e-4), np.log(400.0), 291)
 
     def __init__(self):
         path = CACHE / "distance_table.npz"
         if path.exists():
             z = np.load(path)
-            if "R" in z and np.array_equal(z["R"], self.R) and np.array_equal(z["LRM"], self.LRM):
-                self.lng = z["lng"]
+            if "lng1" in z and np.array_equal(z["R"], self.R) and np.array_equal(z["LRM"], self.LRM):
+                self.lng, self.lng1, self.lng2 = z["lng"], z["lng1"], z["lng2"]
                 return
         lr = np.linspace(np.log(1e-4), np.log(500.0), 6000)
         rho = np.exp(lr)
-        lng = np.empty((len(self.R), len(self.LRM)))
+        out = np.empty((3, len(self.R), len(self.LRM)))
         for a, r in enumerate(self.R):
-            l = -3 * lr - 0.5 * rho ** 2 + r * rho + np.log(i0e(r * rho))         # d ln rho measure
-            m = l.max()
-            seg = 0.5 * (np.exp(l[1:] - m) + np.exp(l[:-1] - m)) * np.diff(lr)
-            tail = np.concatenate([np.cumsum(seg[::-1])[::-1], [0.0]])         # int from rho_i to the top
-            lng[a] = m + np.log(np.maximum(np.interp(self.LRM, lr, tail), 1e-300))
+            l0 = -0.5 * rho ** 2 + r * rho + np.log(i0e(r * rho))
+            for k in range(3):
+                l = l0 - (3 + k) * lr                                           # d ln rho measure
+                m = l.max()
+                seg = 0.5 * (np.exp(l[1:] - m) + np.exp(l[:-1] - m)) * np.diff(lr)
+                tail = np.concatenate([np.cumsum(seg[::-1])[::-1], [0.0]])     # int from rho_i to the top
+                out[k, a] = m + np.log(np.maximum(np.interp(self.LRM, lr, tail), 1e-300))
         CACHE.mkdir(exist_ok=True)
-        np.savez(path, lng=lng, R=self.R, LRM=self.LRM)
-        self.lng = lng
+        np.savez(path, lng=out[0], lng1=out[1], lng2=out[2], R=self.R, LRM=self.LRM)
+        self.lng, self.lng1, self.lng2 = out
 
 
 @njit(parallel=True, fastmath=True, cache=True)
-def _marg_kernel(Q, R, X, M11, M22, M12, cs, lwc, psis, lng, dr, lrm0, dlrm, ln_xmin, r_top):
+def _marg_kernel(Q, R, X, M11, M22, M12, cs, lwc, psis, lng, dr, lrm0, dlrm, ln_xmin, ln_rmin, r_top):
     """ln sum over (cos i, psi, delta) of the phi- and D-marginalized likelihood, per pixel.
 
     In closed form in (c, psi), with a = ((1+c)/2)^2, b = ((1-c)/2)^2:
       |S|^2 = a^2 Q + b^2 R + 2ab Re(e^{4i psi} X),   X = B1 conj(B2)
       P     = a^2 M11 + b^2 M22 + 2ab Re(e^{-4i psi} M12)
-    ln L = 1.5 ln P + ln g(|S|/sqrt(P), ln(sqrt(P) D0/D_MAX)).
+    ln L = 1.5 ln P + ln g(|S|/sqrt(P), max(ln(sqrt(P) D0/D_MAX), ln RHO_MIN)).
     """
     n, nd = Q.shape
     nr, nl = lng.shape
@@ -702,7 +708,7 @@ def _marg_kernel(Q, R, X, M11, M22, M12, cs, lwc, psis, lng, dr, lrm0, dlrm, ln_
                 e4 = np.exp(4j * psis[ip])
                 P = a * a * M11[p] + b * b * M22[p] + 2 * a * b * (np.conj(e4) * M12[p]).real
                 sqP = np.sqrt(P)
-                lrm = np.log(sqP) + ln_xmin
+                lrm = max(np.log(sqP) + ln_xmin, ln_rmin)
                 qq = min(max((lrm - lrm0) / dlrm, 0.0), nl - 1.000001)
                 j = int(qq)
                 s = qq - j
@@ -727,6 +733,10 @@ def _marg_kernel(Q, R, X, M11, M22, M12, cs, lwc, psis, lng, dr, lrm0, dlrm, ln_
     return out
 
 
+def _ln_rmin():
+    return np.log(RHO_MIN) if RHO_MIN > 0 else -np.inf
+
+
 def _marg(B, M, dtab, n):
     xc, wc = roots_legendre(n)
     psis = np.arange(n) * (0.5 * np.pi / n)
@@ -734,7 +744,103 @@ def _marg(B, M, dtab, n):
     return _marg_kernel(np.abs(B1) ** 2, np.abs(B2) ** 2, B1 * np.conj(B2), M[:, 0, 0].real.copy(),
                         M[:, 1, 1].real.copy(), M[:, 0, 1].copy(), xc, np.log(wc / 2), psis, dtab.lng,
                         dtab.R[1] - dtab.R[0], dtab.LRM[0], dtab.LRM[1] - dtab.LRM[0], np.log(D0 / D_MAX),
-                        dtab.R[-1])
+                        _ln_rmin(), dtab.R[-1])
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def _dist_kernel(Q, R, X, M11, M22, M12, cs, lwc, psis, lng0, lng1, lng2, dr, lrm0, dlrm, ln_xmin, ln_rmin, ln_xcut,
+                 r_top):
+    """Per pixel, ln of the (cos i, psi, delta) sums of: Z (as _marg_kernel), Z E[D/D0], Z E[(D/D0)^2], and
+    Z P(D <= D_cut), D_cut = D0 exp(-ln_xcut). Same quadrature as _marg_kernel; out (n, 4)."""
+    n, nd = Q.shape
+    nr, nl = lng0.shape
+    out = np.empty((n, 4))
+    lpsi = -np.log(len(psis)) - np.log(nd)
+    for p in prange(n):
+        m = np.full(4, -np.inf)
+        acc = np.zeros(4)
+        v = np.empty(4)
+        for ic in range(len(cs)):
+            a = ((1 + cs[ic]) / 2) ** 2
+            b = ((1 - cs[ic]) / 2) ** 2
+            for ip in range(len(psis)):
+                e4 = np.exp(4j * psis[ip])
+                P = a * a * M11[p] + b * b * M22[p] + 2 * a * b * (np.conj(e4) * M12[p]).real
+                sqP = np.sqrt(P)
+                lrm = max(np.log(sqP) + ln_xmin, ln_rmin)
+                lrc = max(lrm, np.log(sqP) + ln_xcut)
+                qq = min(max((lrm - lrm0) / dlrm, 0.0), nl - 1.000001)
+                j = int(qq)
+                s = qq - j
+                qc = min(max((lrc - lrm0) / dlrm, 0.0), nl - 1.000001)
+                jc = int(qc)
+                sc = qc - jc
+                base = 1.5 * np.log(P) + lwc[ic] + lpsi
+                for k in range(nd):
+                    S2 = a * a * Q[p, k] + b * b * R[p, k] + 2 * a * b * (e4 * X[p, k]).real
+                    r = np.sqrt(max(S2, 0.0)) / sqP
+                    pp = min(r / dr, nr - 1.000001)
+                    i = int(pp)
+                    t = pp - i
+                    w00, w10, w01, w11 = (1 - t) * (1 - s), t * (1 - s), (1 - t) * s, t * s
+                    g0 = w00 * lng0[i, j] + w10 * lng0[i + 1, j] + w01 * lng0[i, j + 1] + w11 * lng0[i + 1, j + 1]
+                    g1 = w00 * lng1[i, j] + w10 * lng1[i + 1, j] + w01 * lng1[i, j + 1] + w11 * lng1[i + 1, j + 1]
+                    g2 = w00 * lng2[i, j] + w10 * lng2[i + 1, j] + w01 * lng2[i, j + 1] + w11 * lng2[i + 1, j + 1]
+                    gc = ((1 - t) * (1 - sc) * lng0[i, jc] + t * (1 - sc) * lng0[i + 1, jc]
+                          + (1 - t) * sc * lng0[i, jc + 1] + t * sc * lng0[i + 1, jc + 1])
+                    if r > r_top:
+                        e = 0.5 * (r * r - r_top * r_top)
+                        lr = np.log(r / r_top)
+                        g0 += e - 4.5 * lr
+                        g1 += e - 5.5 * lr
+                        g2 += e - 6.5 * lr
+                        gc += e - 4.5 * lr
+                    v[0] = base + g0
+                    v[1] = base + 0.5 * np.log(P) + g1
+                    v[2] = base + np.log(P) + g2
+                    v[3] = base + gc
+                    for c in range(4):
+                        if v[c] > m[c]:
+                            acc[c] = acc[c] * np.exp(m[c] - v[c]) + 1.0
+                            m[c] = v[c]
+                        else:
+                            acc[c] += np.exp(v[c] - m[c])
+        for c in range(4):
+            out[p, c] = m[c] + np.log(acc[c])
+    return out
+
+
+def distance_terms(B, M, dtab, d_cut, n=32):
+    """Per pixel: posterior mean and sd of D [m] and P(D <= d_cut), given the pixel. B (n_pix, n_delta, 2)."""
+    xc, wc = roots_legendre(n)
+    psis = np.arange(n) * (0.5 * np.pi / n)
+    B1, B2 = B[..., 0], B[..., 1]
+    o = _dist_kernel(np.abs(B1) ** 2, np.abs(B2) ** 2, B1 * np.conj(B2), M[:, 0, 0].real.copy(),
+                     M[:, 1, 1].real.copy(), M[:, 0, 1].copy(), xc, np.log(wc / 2), psis, dtab.lng, dtab.lng1,
+                     dtab.lng2, dtab.R[1] - dtab.R[0], dtab.LRM[0], dtab.LRM[1] - dtab.LRM[0], np.log(D0 / D_MAX),
+                     _ln_rmin(), np.log(D0 / d_cut), dtab.R[-1])
+    mean = D0 * np.exp(o[:, 1] - o[:, 0])
+    var = D0 ** 2 * np.exp(o[:, 2] - o[:, 0]) - mean ** 2
+    return mean, np.sqrt(np.maximum(var, 0.0)), np.exp(np.minimum(o[:, 3] - o[:, 0], 0.0))
+
+
+def distance_map(terms_fn, uniq, prob, dtab, d_true, p_keep=0.999, batch=512):
+    """3-D map (BAYESTAR's per-pixel distance layer): posterior mean and sd of D per pixel (NaN outside the
+    p_keep credible region), and the sky-marginal distance posterior: mean, sd and P(D <= d_true) (the distance
+    P-P statistic). terms_fn(lam, beta) -> (B, M) as in chunk_terms."""
+    idx = np.argsort(prob)[::-1]
+    keep = np.sort(idx[:np.searchsorted(np.cumsum(prob[idx]), p_keep) + 1])
+    mean, sd, cdf = (np.full(len(uniq), np.nan) for _ in range(3))
+    lam, beta = uniq_lam_beta(uniq[keep])
+    for a in range(0, len(keep), batch):
+        sl = slice(a, a + batch)
+        B, M = terms_fn(lam[sl], beta[sl])
+        mean[keep[sl]], sd[keep[sl]], cdf[keep[sl]] = distance_terms(B, M, dtab, d_true)
+    w = prob[keep] / prob[keep].sum()
+    m1 = (w * mean[keep]).sum()
+    m2 = (w * (sd[keep] ** 2 + mean[keep] ** 2)).sum()
+    return dict(dist_mean=mean.astype(np.float32), dist_sd=sd.astype(np.float32), dist_post_mean=m1,
+                dist_post_sd=np.sqrt(max(m2 - m1 ** 2, 0.0)), dist_p_cum_true=(w * cdf[keep]).sum())
 
 
 def marginalize(B, M, dtab, n_nodes=64, n_coarse=16, margin=25.0):
