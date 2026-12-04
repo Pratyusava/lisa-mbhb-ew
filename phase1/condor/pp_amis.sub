@@ -1,0 +1,31 @@
+# AMIS template-cloud P-P (pp_amis.py; pp.py injections at the 2e5 points), one injection per job; files named by job J, the pp.py index is inside. From phase1/condor:
+#   condor_submit pp_amis.sub   (one test job: condor_submit -a N=1 pp_amis.sub)
+# Submit from citlogin0 (see README.md). Set ACCT (accounting tag) and AE_USER (albert.einstein username).
+ACCT    = CHANGE_ME
+AE_USER = CHANGE_ME
+N       = 200
+
+universe           = container
+container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v2.sif
+use_oauth_services = scitokens
+requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF
+
+executable              = run.sh
+arguments               = pp_amis $(Process) 4
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = ../localizer.py, ../pp.py, ../pp_amis.py, ../cache
+transfer_output_files   = out.npz
+transfer_output_remaps  = "out.npz = ../results/pp_amis/ev_$INT(Process,%05d).npz"
+
+request_cpus     = 4
+request_memory   = 8GB
+request_disk     = 8GB
+accounting_group = $(ACCT)
+
+output = logs/pp_amis.$(Process).out
+error  = logs/pp_amis.$(Process).err
+log    = logs/pp_amis.log
+stream_output = True
+stream_error  = True
+queue $(N)

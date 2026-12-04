@@ -11,6 +11,7 @@ OSDF, container universe, code and inputs sent with each job, results returned b
 | `cadence.sub` | Map update cadence: 120 jobs (P-P injections 0-119), 4 CPUs, 8 GB, ~1-15 min each -> `../results/cadence/ev_XXXXX.npz` |
 | `foreground.sub` | Foreground-modulation check: 600 jobs (P-P injections 0-599), 4 CPUs, 8 GB, ~1-2 min each -> `../results/foreground/ev_XXXXX.npz` |
 | `area_lead.sub` | Sky area vs lead time on (M_src, z): 800 jobs (20 cells x 40 sources), 4 CPUs, 12 GB, ~1-5 min each -> `../results/area_lead/ev_XXXXX.npz` |
+| `pp_amis.sub` | AMIS template cloud (localizer.amis_cloud) on the 200 pp.py injections at the 2e5 points: 200 jobs, 4 CPUs, 8 GB, ~15 min each -> `../results/pp_amis/ev_XXXXX.npz` (J; pp.py index inside) |
 | `pp_hi.sub` | High-SNR P-P (SNR >= 100, D_MAX 15 Gpc, intrinsics at truth): 300 jobs (3 points x 100), 4 CPUs, 12 GB, ~1 min each -> `../results/pp_hi/ev_XXXXX.npz` |
 | `pp.sub` | P-P test: 600 jobs (one injection each), 8 CPUs, 32 GB, ~15-70 min each -> `../results/pp/ev_XXXXX.npz` |
 
@@ -36,6 +37,7 @@ condor_submit cadence.sub                 # after mkdir -p ../results/cadence
 condor_submit foreground.sub              # after mkdir -p ../results/foreground
 condor_submit area_lead.sub               # after mkdir -p ../results/area_lead
 condor_submit pp_hi.sub                   # after mkdir -p ../results/pp_hi
+condor_submit pp_amis.sub                 # after mkdir -p ../results/pp_amis
 
 cd .. && apptainer exec ../lisa-v2.sif python testb_cloud.py collect   # -> results/testb_cloud_table.txt
 apptainer exec ../lisa-v2.sif python pp.py collect                    # -> results/pp_table.txt, pp_summary.npz
@@ -43,6 +45,7 @@ apptainer exec ../lisa-v2.sif python cadence.py collect               # -> resul
 apptainer exec ../lisa-v2.sif python foreground.py collect            # -> results/foreground_table.txt
 apptainer exec ../lisa-v2.sif python area_lead.py collect             # -> results/area_lead_table.txt
 apptainer exec ../lisa-v2.sif python pp_hi.py collect                 # -> results/pp_hi_table.txt
+apptainer exec ../lisa-v2.sif python pp_amis.py collect               # -> results/pp_amis_table.txt (needs results/pp)
 ```
 
 ## Notes

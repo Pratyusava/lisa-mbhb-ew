@@ -681,6 +681,163 @@ def cloud_sampler(target, uniq, nwalkers=32, ntemps=2, burn=100, block=100, max_
                                      acceptance=float(np.mean(smp.acceptance_fraction[0])))
 
 
+MSUN_S = 4.925490947641267e-06
+
+
+def _psi_coeffs(th):
+    """TaylorF2 phase coefficients (psi_0, psi_2, psi_3) of Psi(f) = sum_k psi_k f^((k-5)/3); th = (lnMc, q, chi1, chi2)
+    rows. Used only to build coordinates, so the PN truncation sets efficiency, not accuracy."""
+    th = np.atleast_2d(th)
+    mc, q, c1, c2 = np.exp(th[:, 0]), th[:, 1], th[:, 2], th[:, 3]
+    eta = q / (1 + q) ** 2
+    M = mc * eta ** -0.6 * MSUN_S
+    x1, x2 = 1 / (1 + q), q / (1 + q)
+    beta = (113 / 12 * x1 ** 2 + 25 / 4 * eta) * c1 + (113 / 12 * x2 ** 2 + 25 / 4 * eta) * c2
+    phi = (np.ones_like(eta), 3715 / 756 + 55 / 9 * eta, -16 * np.pi + 4 * beta)
+    return np.stack([3 / (128 * eta) * (np.pi * M) ** ((k - 5) / 3) * p for k, p in zip((0, 2, 3), phi)], 1)
+
+
+class MuMap:
+    """mu coordinates (Morisaki & Raymond 2020): mu = sqrt(lam) V^T (psi - psi_ref), (V, lam) the eigen-decomposition of
+    the phase-only Fisher matrix in (psi_0, psi_2, psi_3) with t_c and phi_c projected out; the first two components
+    (unit Fisher each) replace (lnMc, chi1), with (q, chi2) kept."""
+
+    def __init__(self, ev, snr, th_ref):
+        f, w = ev.f, ev.tmpl.w_snr
+        w = w / w.sum() * snr ** 2
+        B = np.stack([f ** (-5 / 3), f ** (-1.0), f ** (-2 / 3), np.ones_like(f), 2 * np.pi * f], 1)
+        F = (B * w[:, None]).T @ B
+        Fs = F[:3, :3] - F[:3, 3:] @ np.linalg.solve(F[3:, 3:], F[3:, :3])
+        lam, V = np.linalg.eigh(Fs)
+        o = np.argsort(lam)[::-1]
+        self.V, self.lam = V[:, o], lam[o]
+        self.ref = _psi_coeffs(th_ref)[0]
+
+    def mu(self, th):
+        return ((_psi_coeffs(th) - self.ref) @ self.V * np.sqrt(self.lam))[:, :2]
+
+    def jac(self, th, h=1e-6):
+        """d(mu1, mu2) / d(lnMc, chi1) at th."""
+        J = np.empty((2, 2))
+        for k, j in enumerate((0, 2)):
+            d = np.zeros(4)
+            d[j] = h
+            J[:, k] = (self.mu(th + d)[0] - self.mu(th - d)[0]) / (2 * h)
+        return J
+
+    def inverse(self, m, q, c2, guess, tol=1e-9):
+        """theta with mu(theta) = m at (q, chi2), by Newton in (lnMc, chi1) from guess; None if it fails."""
+        x = np.array(guess, float)
+        for _ in range(40):
+            th = np.array([x[0], q, x[1], c2])
+            r = self.mu(th)[0] - m
+            if np.abs(r).max() < tol:
+                return th
+            try:
+                x = x - np.linalg.solve(self.jac(th), r)
+            except np.linalg.LinAlgError:
+                return None
+            if not np.all(np.isfinite(x)):
+                return None
+        return None
+
+
+def amis_cloud(target, uniq, snr, n_per=150, min_rounds=3, max_rounds=6, ess_min=200.0, df=5.0, widen=1.5, n_proc=1,
+               seed=0, lnmc_range=0.3):
+    """Sky ln L on pixels uniq, marginalized over the intrinsics by adaptive multiple importance sampling (AMIS) in
+    y = (mu1, mu2, logit q', logit chi2') (q', chi2' the fractions of their prior ranges). Same prior and output as
+    cloud_sampler (uniform in theta over BOUNDS, lnMc within +-lnmc_range of the trigger; posterior-predictive coarse
+    map grafted onto the base map). Round 0: Student-t (df) at the ln Z peak, (mu1, mu2) block = 4x the inverse
+    Hessian of ln Z in mu at the peak's (q, chi2), logits ~ N(0, 1.8^2) (close to uniform q, chi2). Later rounds:
+    Student-t with the weighted mean and widen x the weighted covariance of all samples. Weights are deterministic
+    mixture (balance heuristic) over all proposals, w = Z(theta) |d theta/d y| / mean_r t_r(y), recomputed every
+    round. Stops when the ESS >= ess_min after >= min_rounds rounds (or max_rounds). Each sample costs one target.sky.
+    """
+    global _TARGET
+    from scipy.stats import multivariate_t
+    ch, dd0, dtab, ev = target.ch, target.dd0, target.dtab, target.ch.ev
+    lam, beta = uniq_lam_beta(uniq)
+    order, ipix = uniq_order_ipix(uniq)
+    base = marginalize(*chunk_terms(ch, lam, beta, dd0), dtab)
+    thp, lzp, _ = find_peak(target)
+    n_opt = target.n_eval
+    lm0 = intrinsics(target.src)[0]
+    (qa, qb), (ca, cb) = BOUNDS[1], BOUNDS[3]
+    mm = MuMap(ev, snr, thp)
+    g0 = (thp[0], thp[2])
+
+    def lz_mu(m):
+        th = mm.inverse(m, thp[1], thp[3], g0)
+        return target(th) if th is not None else -np.inf
+
+    h, H = 0.5, np.empty((2, 2))
+    for a in range(2):
+        ea = np.eye(2)[a] * h
+        H[a, a] = (lz_mu(ea) - 2 * lzp + lz_mu(-ea)) / h ** 2
+        eb = np.eye(2)[1 - a] * h
+        if a == 0:
+            H[0, 1] = H[1, 0] = (lz_mu(ea + eb) - lz_mu(ea - eb) - lz_mu(-ea + eb) + lz_mu(-ea - eb)) / (4 * h * h)
+    ok_h = np.all(np.isfinite(H)) and np.all(np.linalg.eigvalsh(-H) > 0)
+    Cm = 4.0 * np.linalg.inv(-H) if ok_h else 25.0 * np.eye(2)
+    log(f"amis: peak after {n_opt} evaluations, ln Z {lzp:.2f}, mu sd {np.sqrt(np.diag(Cm) / 4).round(2)}")
+
+    def to_theta(y):
+        uq, uc = 1 / (1 + np.exp(-y[2])), 1 / (1 + np.exp(-y[3]))
+        th = mm.inverse(y[:2], qa + uq * (qb - qa), ca + uc * (cb - ca), g0)
+        if th is None or not (BOUNDS[2, 0] < th[2] < BOUNDS[2, 1]) or abs(th[0] - lm0) > lnmc_range:
+            return None, -np.inf
+        return th, (-np.log(abs(np.linalg.det(mm.jac(th)))) + np.log((qb - qa) * uq * (1 - uq))
+                    + np.log((cb - ca) * uc * (1 - uc)))
+
+    rng = np.random.default_rng(seed)
+    loc, S = np.zeros(4), np.diag([0, 0, 1.8 ** 2, 1.8 ** 2])
+    S[:2, :2] = Cm
+    props, Y, TH, LJ, LNS = [], [], [], [], []
+    _TARGET = target
+    pool = mp_pool(n_proc)
+    try:
+        for r in range(max_rounds):
+            props.append(multivariate_t(loc=loc, shape=S, df=df, seed=rng.integers(2 ** 31)))
+            y = props[-1].rvs(n_per).reshape(n_per, 4)
+            conv = [to_theta(yi) for yi in y]
+            ok = [i for i in range(n_per) if conv[i][0] is not None]
+            todo = [conv[i][0] for i in ok]
+            lns = pool.map(_target_sky, todo) if pool is not None else [target.sky(t) for t in todo]
+            for k, i in enumerate(ok):
+                Y.append(y[i]); TH.append(conv[i][0]); LJ.append(conv[i][1]); LNS.append(lns[k])
+            Ya, LNa = np.array(Y), np.array(LNS)
+            lz = np.logaddexp.reduce(LNa + np.log(target.area), axis=1)
+            lmix = np.logaddexp.reduce(np.stack([p.logpdf(Ya) for p in props]), axis=0) - np.log(len(props))
+            lq = np.array(LJ) - lmix                       # importance weight without Z
+            lw = lq + lz
+            w = np.exp(lw - lw.max())
+            w /= w.sum()
+            ess = 1 / (w ** 2).sum()
+            log(f"amis: round {r}, {len(ok)}/{n_per} valid, {len(Y)} samples, ESS {ess:.0f}")
+            if r + 1 >= min_rounds and ess >= ess_min:
+                break
+            loc = w @ Ya
+            d = Ya - loc
+            S = widen * (w[:, None] * d).T @ d + 1e-6 * np.eye(4)
+    finally:
+        if pool is not None:
+            pool.close()
+    lp = np.logaddexp.reduce((lq - lq.max())[:, None] + LNa, axis=0)        # sum_i (w_i / Z_i) L_i(pix)
+    lp -= np.logaddexp.reduce(lp + np.log(target.area))
+    corr = lp - target.ln0
+    parent = ipix >> (2 * (order - target.order))
+    return base + corr[parent], dict(theta_peak=thp, lnz_peak=lzp, n_opt=n_opt, samples=np.array(TH), log_w=lw,
+                                     ess=ess, n_samples=len(Y), n_rounds=r + 1, n_draws=n_per * (r + 1),
+                                     converged=ess >= ess_min)
+
+
+def mp_pool(n_proc):
+    if n_proc <= 1:
+        return None
+    import multiprocessing as mp
+    return mp.get_context("fork").Pool(n_proc)
+
+
 # ---------------------------------------------------------------- marginalization
 
 class DistanceTable:
