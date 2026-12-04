@@ -77,9 +77,9 @@ def run_one(j):
         ev.d = ev.h + noise[:, jj]
         ev.wd = ev.W * np.conj(ev.d)
         dd = L.delta_grid(ev, center=ev.tau_bar(src.lam, src.beta)[0])
-        ch = L.Chunks(ev, L.DAY)
+        ch = L.chunks_for(ev, snr)                         # 1-d chunks, shorter near the end at high SNR
         fn = lambda la, be, ch=ch, dd=dd: L.chunk_terms(ch, la, be, dd)
-        u, _, p = L.adaptive_map(lambda la, be: L.marginalize(*fn(la, be), dtab))
+        u, _, p = L.sky_map(fn, dtab, snr)
         st = L.moc_stats(u, p, src.lam, src.beta)
         dm = L.distance_map(fn, u, p, dtab, src.dist)
         rows.append((lead, snr, st["a90"], st["a50"], st["searched"], st["p_cum_true"], dm["dist_p_cum_true"],
@@ -95,7 +95,7 @@ def run_one(j):
 
 
 def collect():
-    rows = [np.load(f) for f in sorted(OUT.glob("ev_*.npz"))]
+    rows = [dict(np.load(f)) for f in sorted(OUT.glob("ev_*.npz"))]
     lines = [f"Sky area vs lead time: {len(rows)} sources; per cell and lead: median A90 [deg2] over sources with "
              f"SNR >= {SNR_MAP:g} (fraction of sources with a map); intrinsics at truth.", "",
              f"{'M_src':>7} {'z':>4} | " + " | ".join(f"{l:>14g} d" for l in LEADS)]

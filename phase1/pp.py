@@ -73,7 +73,7 @@ def run_one(i, n_proc):
     ev = L.Event(model, src, lead=lead * L.DAY, noise_seed=noise_seed, target_snr=snr)
     s = ev.truth
     dd = L.delta_grid(ev, center=ev.tau_bar(s.lam, s.beta)[0])
-    ch = L.Chunks(ev, L.DAY)
+    ch = L.chunks_for(ev, snr)
     out = dict(i=i, point=ip, snr=snr, theta=L.intrinsics(s), lam=s.lam, beta=s.beta, inc=s.inc, dist=s.dist,
                n_bins=len(ev.f))
 
@@ -91,7 +91,7 @@ def run_one(i, n_proc):
 
     L.log(f"inj {i}: event ready ({len(ev.f)} bins), truth map")
     t = time.time()
-    u, _, p = L.adaptive_map(lambda la, be: L.marginalize(*L.chunk_terms(ch, la, be, dd), dtab))
+    u, _, p = L.sky_map(lambda la, be: L.chunk_terms(ch, la, be, dd), dtab, snr)
     record("truth", u, p, time.time() - t, lambda la, be: L.chunk_terms(ch, la, be, dd))
 
     L.log("truth map done; cloud")
@@ -108,7 +108,7 @@ def run_one(i, n_proc):
     t = time.time()
     tp, cc = tg.member(info["theta_peak"])
     ddp = cc - tg.c0 + dd
-    u2, _, p2 = L.adaptive_map(lambda la, be: L.marginalize(*L.chunk_terms(ch, la, be, ddp, tmpl=tp), dtab))
+    u2, _, p2 = L.sky_map(lambda la, be: L.chunk_terms(ch, la, be, ddp, tmpl=tp), dtab, snr)
     record("peak", u2, p2, time.time() - t, lambda la, be: L.chunk_terms(ch, la, be, ddp, tmpl=tp))
     out["total_time"] = time.time() - t0
     np.savez_compressed(OUT / f"ev_{i:05d}.npz", **out)
@@ -126,7 +126,7 @@ def collect():
                                     for k in ("a90", "a50", "searched", "p_cum_true", "time")] \
         + [f"{m}_dist_{k}" for m in ("truth", "peak") for k in ("p_cum_true", "post_mean", "post_sd")] \
         + ["dist", "eryn_tau", "eryn_n_eff", "eryn_converged", "total_time"]
-    rows = [np.load(f) for f in files]
+    rows = [dict(np.load(f)) for f in files]
     d = {k: np.array([r[k] for r in rows]) for k in keys}
     np.savez(RES / "pp_summary.npz", **d)
     lines = [f"P-P test: {len(rows)} injections; credible level of the truth should be U(0, 1). KS p-values and median "

@@ -1,0 +1,31 @@
+# High-SNR P-P (pp_hi.py; SNR >= 100, intrinsics at truth), one injection per job. From phase1/condor:
+#   condor_submit pp_hi.sub   (one test job: condor_submit -a N=1 pp_hi.sub)
+# Submit from citlogin0 (see README.md). Set ACCT (accounting tag) and AE_USER (albert.einstein username).
+ACCT    = CHANGE_ME
+AE_USER = CHANGE_ME
+N       = 300
+
+universe           = container
+container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v2.sif
+use_oauth_services = scitokens
+requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF
+
+executable              = run.sh
+arguments               = pp_hi $(Process) 4
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = ../localizer.py, ../pp.py, ../pp_hi.py, ../cache
+transfer_output_files   = out.npz
+transfer_output_remaps  = "out.npz = ../results/pp_hi/ev_$INT(Process,%05d).npz"
+
+request_cpus     = 4
+request_memory   = 12GB
+request_disk     = 8GB
+accounting_group = $(ACCT)
+
+output = logs/pp_hi.$(Process).out
+error  = logs/pp_hi.$(Process).err
+log    = logs/pp_hi.log
+stream_output = True
+stream_error  = True
+queue $(N)

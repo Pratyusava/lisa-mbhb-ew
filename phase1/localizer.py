@@ -33,6 +33,8 @@ from bbhx.utils.constants import YRSID_SI
 from bbhx.waveformbuild import BBHWaveformFD
 from lisatools.detector import EqualArmlengthOrbits
 from lisatools.sensitivity import A1TDISens, E1TDISens
+from math import erfc as math_erfc
+
 from numba import njit, prange
 from scipy.special import i0e, roots_legendre
 
@@ -44,6 +46,7 @@ RHO_MIN = 0.0                                              # optional prior cut:
 T_DATA = 1.0 * YRSID_SI                                    # data start T_DATA before merger; df = 1 / T_DATA
 CACHE = Path(__file__).resolve().parent / "cache"
 BATCH = 64                                                 # pixels per BBHx call in the exact reference
+SKY_RHO_REF = 20.0                                         # sky_map: base grid resolves posteriors up to this SNR
 
 
 def psd_AE(f):
@@ -225,11 +228,19 @@ class Chunks:
     ev: Event
     length: float                                          # chunk length [s]; the last chunk ends at t_end
     min_frac: float = 1e-6
+    short: float | None = None                             # optional shorter chunks [s] ...
+    near: float = 0.0                                      # ... for template times within `near` [s] of t_end
 
     def __post_init__(self):
         ev, b = self.ev, self.ev.tmpl
         t_end = ev.truth.t_ref - ev.lead
-        k = np.floor((t_end - b.tf) / self.length).astype(int)            # 0 = last chunk
+        tau = t_end - b.tf                                                 # time before the data end
+        if self.short:
+            n_near = int(np.ceil(self.near / self.short))
+            k = np.where(tau < n_near * self.short, np.floor(tau / self.short),
+                         n_near + np.floor((tau - n_near * self.short) / self.length)).astype(int)
+        else:
+            k = np.floor(tau / self.length).astype(int)                    # 0 = last chunk
         ks, tot = [], b.w_snr.sum()
         for kk in np.unique(k):
             m = (k == kk) & (b.w_snr > 0)
@@ -255,7 +266,12 @@ class Chunks:
             bw = max(np.abs(ev.f[i] - fk).max(), 1e-12)
             nx = int(np.clip(np.ceil((x_hi - x_lo) * acc * bw), 2, 20000)) + 1
             x = np.linspace(x_lo, x_hi, nx)
-            tabs.append((x[1] - x[0], a @ np.exp(-2j * np.pi * (ev.f[i, None] - fk) * x[None, :])))
+            y = np.empty((2, nx), complex)
+            df = ev.f[i, None] - fk
+            step = max(1, int(2 ** 22 // max(len(i), 1)))               # cap the (bins x grid) temporary at ~64 MB
+            for b in range(0, nx, step):
+                y[:, b:b + step] = a @ np.exp(-2j * np.pi * df * x[None, b:b + step])
+            tabs.append((x[1] - x[0], y))
         nx = np.array([y.shape[1] for _, y in tabs])
         Y = np.zeros((len(tabs), 2, nx.max()), complex)
         for k, (_, y) in enumerate(tabs):
@@ -266,6 +282,22 @@ class Chunks:
         ev = self.ev
         return np.array([[(ev.W[c, i] * (ev.f[i] / fk) ** 4 * np.abs(tmpl.h0[i]) ** 2).sum() for c in range(2)]
                          for i, fk in zip(self.idx, self.f_k)])          # (K, 2)
+
+
+CHUNK_K, CHUNK_NEAR = 20.0, 2 * DAY
+
+
+def chunks_for(ev, snr, length=DAY):
+    """Chunk layout for an event at SNR snr. Below SNR CHUNK_K: `length` chunks (validated: Test B, P-P). Above: over
+    the last CHUNK_NEAR of data the chunks shorten to min(length * CHUNK_K / snr, 3 d * 1 mHz / f_max, 6 h) (>= 5 min).
+    The frozen-response error in ln L grows as SNR^2 W^2 and with frequency (Phase 0 rule W <~ 3 d mHz / f_max):
+    1-d chunks bias maps at SNR >~ 100 in the last day (converged at SNR 571 with W <~ 0.5 h), and at SNR 27 the
+    SNR rule alone (17 h) is worse than 1 d for 3e6 Msun at 1 d (A90 -16% vs exact; uniform 12-24 h chunks scatter
+    by +-10% there; 1 d + 6 h over the last 2 d: -2.4%; 1 d + 2 h: -1.5%)."""
+    if snr <= CHUNK_K:
+        return Chunks(ev, length)
+    w = min(length * CHUNK_K / snr, 3 * DAY * 1e-3 / ev.f.max(), 6 * 3600.0)
+    return Chunks(ev, length, short=max(w, 300.0), near=CHUNK_NEAR)
 
 
 @njit(parallel=True, fastmath=True, cache=True)
@@ -819,6 +851,9 @@ def distance_terms(B, M, dtab, d_cut, n=32):
                      M[:, 1, 1].real.copy(), M[:, 0, 1].copy(), xc, np.log(wc / 2), psis, dtab.lng, dtab.lng1,
                      dtab.lng2, dtab.R[1] - dtab.R[0], dtab.LRM[0], dtab.LRM[1] - dtab.LRM[0], np.log(D0 / D_MAX),
                      _ln_rmin(), np.log(D0 / d_cut), dtab.R[-1])
+    am = _amp(B, M, d_cut)                                  # high SNR: amplitude-space integral (see marginalize)
+    use = am[:, 5] > 0
+    o[use] = am[use, :4]
     mean = D0 * np.exp(o[:, 1] - o[:, 0])
     var = D0 ** 2 * np.exp(o[:, 2] - o[:, 0]) - mean ** 2
     return mean, np.sqrt(np.maximum(var, 0.0)), np.exp(np.minimum(o[:, 3] - o[:, 0], 0.0))
@@ -843,19 +878,153 @@ def distance_map(terms_fn, uniq, prob, dtab, d_true, p_keep=0.999, batch=512):
                 dist_post_sd=np.sqrt(max(m2 - m1 ** 2, 0.0)), dist_p_cum_true=(w * cdf[keep]).sum())
 
 
+# ---------------------------------------------------------------- high SNR: integrate in amplitude space
+# At SNR >~ 50 the (cos i, psi) posterior is narrower than the quadrature nodes (width ~ 1/SNR vs node spacing ~0.03):
+# the quadrature then records how close a node falls to the peak, and ln L jumps by O(100) between neighbouring pixels
+# (found: SNR 170-950, last day; truth outside the 90% region in half the maps). There the likelihood is integrated
+# over the two complex amplitudes a instead: ln L(a) = Re(a^T B) - a^H M a / 2 is Gaussian in a (4 real dimensions),
+#     a_hat = M^-1 conj(B),  ln L(a_hat) = q / 2,  q = conj(B)^H M^-1 conj(B) (= SNR^2 at the peak),
+# and the prior (D^2 dD, uniform cos i, psi, phi) has the density in a
+#     pi(a) = 24 (D0/D_MAX)^3 / (pi^2 x^7 (1 - c^2)^3),  x = (sqrt|a1| + sqrt|a2|)^2 = D0/D,
+#     c = (sqrt|a1| - sqrt|a2|) / (sqrt|a1| + sqrt|a2|) = cos i
+# (Jacobian d^4a = x^3 (1-c^2)^3 / 8 dx dc dpsi dphi; (psi, phi) cover a's phases 4 times). Z = sum over delta of
+# exp(q/2) (2 pi)^2 / det M E_N[pi(a) 1(support)], the expectation over the Gaussian by 3^4 Gauss-Hermite nodes.
+# Same absolute normalization as the quadrature (whose kernel omits the factor 3 (D0/D_MAX)^3), so the two are mixed
+# per pixel. Used where SNR_hat >= R_AMP and both |a_hat_j| >= 3 sd (face-on: the quadrature's Gauss-Legendre nodes
+# cluster at cos i = +-1 and resolve it).
+R_AMP = 40.0
+
+
+def _gh_nodes():
+    x, w = np.array([-np.sqrt(3.0), 0.0, np.sqrt(3.0)]), np.array([1 / 6, 2 / 3, 1 / 6])
+    g = np.array(np.meshgrid(x, x, x, x, indexing="ij")).reshape(4, -1).T
+    wg = np.array(np.meshgrid(w, w, w, w, indexing="ij")).reshape(4, -1).T.prod(1)
+    return np.ascontiguousarray(g), np.log(wg)
+
+
+@njit(parallel=True, cache=True)                           # no fastmath: empty integrals must stay -inf
+def _amp_kernel(B, M, zn, lwn, ln_xmin, rho_min, ln_xcut, ln_pref):
+    """Per pixel: (ln Z, ln Z E[D/D0], ln Z E[(D/D0)^2], ln Z P(D <= D_cut), SNR_hat, usable) on the scale of
+    _marg_kernel. B (n, nd, 2) complex, M (n, 2, 2) complex."""
+    n, nd, _ = B.shape
+    out = np.empty((n, 6))
+    K = len(lwn)
+    for p in prange(n):
+        m11, m22, m12 = M[p, 0, 0].real, M[p, 1, 1].real, M[p, 0, 1]
+        det = m11 * m22 - (m12 * np.conj(m12)).real
+        i11, i22, i12 = m22 / det, m11 / det, -m12 / det          # M^-1 (Hermitian)
+        # real 4x4 covariance of (Re a1, Re a2, Im a1, Im a2): inverse of [[Re M, -Im M], [Im M, Re M]]
+        #  = [[Re Mi, -Im Mi], [Im Mi, Re Mi]] with Mi = M^-1; Cholesky by hand (4x4)
+        C = np.zeros((4, 4))
+        C[0, 0], C[1, 1], C[2, 2], C[3, 3] = i11, i22, i11, i22
+        C[0, 1] = C[1, 0] = i12.real
+        C[2, 3] = C[3, 2] = i12.real
+        C[0, 3] = -i12.imag
+        C[3, 0] = C[0, 3]
+        C[1, 2] = i12.imag
+        C[2, 1] = C[1, 2]
+        Lc = np.linalg.cholesky(C)
+        sd1, sd2 = np.sqrt(2 * i11), np.sqrt(2 * i22)
+        m = np.full(4, -np.inf)
+        acc = np.zeros(4)
+        best_q, best_k = -1.0, 0
+        for k in range(nd):
+            b1, b2 = np.conj(B[p, k, 0]), np.conj(B[p, k, 1])
+            q = (np.conj(b1) * (i11 * b1 + i12 * b2) + np.conj(b2) * (np.conj(i12) * b1 + i22 * b2)).real
+            if q > best_q:
+                best_q, best_k = q, k
+        b1, b2 = np.conj(B[p, best_k, 0]), np.conj(B[p, best_k, 1])
+        ah1, ah2 = i11 * b1 + i12 * b2, np.conj(i12) * b1 + i22 * b2
+        usable = 1.0 if (np.sqrt(best_q) >= R_AMP and abs(ah1) >= 3 * sd1 and abs(ah2) >= 3 * sd2) else 0.0
+        lnorm = 2 * np.log(2 * np.pi) - np.log(det) + ln_pref
+        for k in range(nd):
+            b1, b2 = np.conj(B[p, k, 0]), np.conj(B[p, k, 1])
+            a1, a2 = i11 * b1 + i12 * b2, np.conj(i12) * b1 + i22 * b2
+            q = (np.conj(b1) * a1 + np.conj(b2) * a2).real
+            if q < best_q - 200.0:
+                continue
+            # E_N over nodes of pi(a), pi(a)/x, pi(a)/x^2, and the mean/var of ln x (for the distance CDF)
+            s0, s1, s2, sl, sl2 = 0.0, 0.0, 0.0, 0.0, 0.0
+            mx = -np.inf
+            lpis = np.empty(K)
+            lxs = np.empty(K)
+            for j in range(K):
+                y0 = Lc[0, 0] * zn[j, 0]
+                y1 = Lc[1, 0] * zn[j, 0] + Lc[1, 1] * zn[j, 1]
+                y2 = Lc[2, 0] * zn[j, 0] + Lc[2, 1] * zn[j, 1] + Lc[2, 2] * zn[j, 2]
+                y3 = Lc[3, 0] * zn[j, 0] + Lc[3, 1] * zn[j, 1] + Lc[3, 2] * zn[j, 2] + Lc[3, 3] * zn[j, 3]
+                c1 = a1 + (y0 + 1j * y2)
+                c2 = a2 + (y1 + 1j * y3)
+                r1, r2 = np.sqrt(abs(c1)), np.sqrt(abs(c2))
+                lx = 2 * np.log(r1 + r2)
+                one_c2 = 4 * r1 * r2 / (r1 + r2) ** 2
+                rho2 = (m11 * abs(c1) ** 2 + m22 * abs(c2) ** 2 + 2 * (np.conj(c1) * m12 * c2).real)
+                if lx < ln_xmin or rho2 < rho_min * rho_min or one_c2 <= 0.0:
+                    lpis[j] = -np.inf
+                else:
+                    lpis[j] = lwn[j] - 7 * lx - 3 * np.log(one_c2)
+                lxs[j] = lx
+                if lpis[j] > mx:
+                    mx = lpis[j]
+            if mx == -np.inf:
+                continue
+            for j in range(K):
+                w = np.exp(lpis[j] - mx)
+                s0 += w
+                s1 += w * np.exp(-lxs[j])
+                s2 += w * np.exp(-2 * lxs[j])
+                sl += w * lxs[j]
+                sl2 += w * lxs[j] * lxs[j]
+            mu = sl / s0
+            var = max(sl2 / s0 - mu * mu, 1e-30)
+            cdf = 0.5 * math_erfc((ln_xcut - mu) / np.sqrt(2 * var))      # P(x >= x_cut) = P(D <= D_cut)
+            base = 0.5 * q + lnorm + mx + np.log(s0) - np.log(nd)
+            v = np.array([base, base + np.log(s1 / s0), base + np.log(s2 / s0), base + np.log(max(cdf, 1e-300))])
+            for c in range(4):
+                if v[c] > m[c]:
+                    acc[c] = acc[c] * np.exp(m[c] - v[c]) + 1.0
+                    m[c] = v[c]
+                else:
+                    acc[c] += np.exp(v[c] - m[c])
+        for c in range(4):
+            out[p, c] = m[c] + np.log(acc[c]) if acc[c] > 0 else -np.inf
+        out[p, 4] = np.sqrt(max(best_q, 0.0))
+        out[p, 5] = usable
+    return out
+
+
+def _amp(B, M, d_cut=None):
+    """_amp_kernel with this module's prior settings; d_cut [m] for the distance CDF (default D_MAX)."""
+    zn, lwn = _gh_nodes()
+    ln_pref = np.log(24.0) - 2 * np.log(np.pi) - np.log(3.0)       # 24 (D0/D_MAX)^3 / pi^2 over 3 (D0/D_MAX)^3
+    return _amp_kernel(np.ascontiguousarray(B), np.ascontiguousarray(M), zn, lwn, np.log(D0 / D_MAX), RHO_MIN,
+                       np.log(D0 / (d_cut or D_MAX)), ln_pref)
+
+
 def marginalize(B, M, dtab, n_nodes=64, n_coarse=16, margin=25.0):
     """ln L per pixel (n,), marginalized over phi, D, cos i, psi and the delta grid (uniform priors).
 
-    B (n, n_delta, 2), M (n, 2, 2). Up to a pixel-independent constant. cos i: Gauss-Legendre; psi: trapezoid over
-    one period (pi/2) of the integrand; n_nodes x n_nodes. 64 x 64 changes the map by < 1e-4 vs 128 x 128 (SNR 12-33).
-    Two passes: n_coarse x n_coarse everywhere, then n_nodes x n_nodes only where ln L > max - margin (elsewhere the
-    probability is < e^-25 of the peak, whatever the coarse quadrature error).
+    B (n, n_delta, 2), M (n, 2, 2). Up to a pixel-independent constant. Pixels with SNR_hat >= R_AMP (not face-on):
+    Gaussian integral over the amplitudes (_amp_kernel). Others: cos i Gauss-Legendre, psi trapezoid over one period
+    (pi/2), n_nodes x n_nodes (64 x 64 changes the map by < 1e-4 vs 128 x 128 at SNR 12-33), in two passes:
+    n_coarse x n_coarse everywhere, then n_nodes x n_nodes only where ln L > max - margin.
     """
-    if not n_coarse or n_coarse >= n_nodes:
-        return _marg(B, M, dtab, n_nodes)
-    ln = _marg(B, M, dtab, n_coarse)
-    keep = ln > ln.max() - margin
-    ln[keep] = _marg(np.ascontiguousarray(B[keep]), M[keep], dtab, n_nodes)
+    am = _amp(B, M)
+    use = am[:, 5] > 0
+    ln = np.empty(len(B))
+    ln[use] = am[use, 0]
+    lo = np.flatnonzero(~use)
+    if len(lo):
+        Bl, Ml = np.ascontiguousarray(B[lo]), np.ascontiguousarray(M[lo])
+        if not n_coarse or n_coarse >= n_nodes:
+            ln[lo] = _marg(Bl, Ml, dtab, n_nodes)
+        else:
+            lc = _marg(Bl, Ml, dtab, n_coarse)
+            top = max(lc.max(), ln[use].max() if use.any() else -np.inf)
+            keep = lc > top - margin
+            if keep.any():
+                lc[keep] = _marg(np.ascontiguousarray(Bl[keep]), Ml[keep], dtab, n_nodes)
+            ln[lo] = lc
     return ln
 
 
@@ -903,18 +1072,8 @@ def uniq_area(uniq):
     return 4 * np.pi / (12 * 4.0 ** uniq_order_ipix(uniq)[0])
 
 
-def adaptive_map(lnl_fn, nside0=16, max_order=10, eps=3e-4, max_iter=12):
-    """Multi-order sky map by adaptive refinement.
-
-    lnl_fn(lam, beta) -> ln L (same additive constant for every call). Start with all pixels at nside0; then
-    repeatedly split (into their 4 NESTED children) every pixel holding more than eps of the probability, up to
-    max_order. No pixel then carries more than eps, which bounds the error of credible levels and areas whatever the
-    map's size or shape (broad maps have narrow ridges that a size-based rule misses).
-    Returns uniq (sorted), ln L at the pixel centres, and the normalized probability per pixel.
-    """
-    o0 = int(np.log2(nside0))
-    uniq = 4 * 4 ** o0 + np.arange(12 * 4 ** o0)
-    lnl = lnl_fn(*uniq_lam_beta(uniq))
+def _refine(lnl_fn, uniq, lnl, max_order, eps, max_iter):
+    """Split every pixel holding more than eps of the probability into its 4 NESTED children, up to max_order."""
     for _ in range(max_iter):
         lp = lnl + np.log(uniq_area(uniq))
         p = np.exp(lp - lp.max())
@@ -934,6 +1093,52 @@ def adaptive_map(lnl_fn, nside0=16, max_order=10, eps=3e-4, max_iter=12):
     return uniq, lnl, p / p.sum()
 
 
+def adaptive_map(lnl_fn, nside0=16, max_order=12, eps=3e-4, max_iter=16):
+    """Multi-order sky map by adaptive refinement.
+
+    lnl_fn(lam, beta) -> ln L (same additive constant for every call). Start with all pixels at nside0; then
+    repeatedly split (into their 4 NESTED children) every pixel holding more than eps of the probability, up to
+    max_order. No pixel then carries more than eps, which bounds the error of credible levels and areas whatever the
+    map's size or shape (broad maps have narrow ridges that a size-based rule misses).
+    Valid while the posterior is wider than a base pixel (SNR <~ 20-30); above that use sky_map.
+    Returns uniq (sorted), ln L at the pixel centres, and the normalized probability per pixel.
+    """
+    o0 = int(np.log2(nside0))
+    uniq = 4 * 4 ** o0 + np.arange(12 * 4 ** o0)
+    return _refine(lnl_fn, uniq, lnl_fn(*uniq_lam_beta(uniq)), max_order, eps, max_iter)
+
+
+def sky_map(terms_fn, dtab, snr, rho_ref=SKY_RHO_REF, p_drop=1e-12, **kw):
+    """Sky map annealed in SNR: adaptive_map of the likelihood with B and M divided by T = (snr / rho_ref)^2 (the
+    same signal at SNR rho_ref: broad enough for the base grid), then T lowered 4x per stage to 1; each stage
+    re-evaluates the pixels holding more than p_drop of the previous stage's probability (the rest are dropped) and
+    refines them. At high SNR the posterior is a thin ridge (width << a base pixel) whose base-pixel samples sit far
+    down its slopes, so plain refinement follows whichever ridge a pixel centre happens to fall nearest (found: SNR >
+    100, last day, truth outside the 90% region in half the maps). snr: the trigger's SNR (optimal SNR for
+    injections); for snr <= rho_ref this is adaptive_map. terms_fn(lam, beta) -> (B, M)."""
+    T = max((snr / rho_ref) ** 2, 1.0)
+    def lnl_fn(t):
+        def f(la, be):
+            global RHO_MIN
+            B, M = terms_fn(la, be)
+            r0 = RHO_MIN
+            RHO_MIN = r0 / np.sqrt(t)                      # the tempered signal's SNR cut scales with it
+            try:
+                return marginalize(B / t, M / t, dtab)
+            finally:
+                RHO_MIN = r0
+        return f
+    u, lnl, p = adaptive_map(lnl_fn(T), **kw)
+    while T > 1.0:
+        T = max(T / 4.0, 1.0)
+        keep = p > p_drop
+        u = u[keep]
+        f = lnl_fn(T)
+        u, lnl, p = _refine(f, u, f(*uniq_lam_beta(u)), kw.get("max_order", 12), kw.get("eps", 3e-4),
+                            kw.get("max_iter", 16))
+    return u, lnl, p
+
+
 def moc_stats(uniq, prob, lam_true, beta_true):
     """90% and 50% areas, searched area (deg^2) and the credible level of the true position, multi-order map."""
     import healpy as hp
@@ -946,9 +1151,13 @@ def moc_stats(uniq, prob, lam_true, beta_true):
     for o in np.unique(order):
         tp = hp.ang2pix(2 ** o, 0.5 * np.pi - beta_true, lam_true, nest=True)
         hit |= (order == o) & (ipix == tp)
-    rank = np.flatnonzero(hit[idx])[0]
-    return dict(a90=acum[np.searchsorted(cum, 0.9)], a50=acum[np.searchsorted(cum, 0.5)], searched=acum[rank],
-                p_cum_true=cum[rank], n_pix=len(uniq), max_order=int(order.max()))
+    r = np.flatnonzero(hit[idx])
+    if len(r):
+        searched, level = acum[r[0]], cum[r[0]]
+    else:                                                  # truth in a region sky_map dropped (p < p_drop)
+        searched, level = 4 * np.pi * SR_TO_DEG2, 1.0
+    return dict(a90=acum[np.searchsorted(cum, 0.9)], a50=acum[np.searchsorted(cum, 0.5)], searched=searched,
+                p_cum_true=level, n_pix=len(uniq), max_order=int(order.max()))
 
 
 def flatten(uniq, prob, nside):

@@ -112,7 +112,7 @@ def run_one(job, n_proc):
 
 
 def collect():
-    rows = [np.load(f) for f in sorted(OUT.glob("ev_*.npz"))]
+    rows = [dict(np.load(f)) for f in sorted(OUT.glob("ev_*.npz"))]
     lines = [f"Test B with template cloud: {len(rows)} events, nside 16, {N_SAMP} Eryn samples each, 1-day chunks.",
              "ratio = A90(chunked) / A90(exact); cover = truth inside 90% region (exact/chunked); "
              "cloud/fixed = A90(exact cloud) / A90(exact fixed).", ""]

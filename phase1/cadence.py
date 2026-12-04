@@ -89,8 +89,8 @@ def run_one(i):
         t = time.time()
         dd = L.delta_grid(ev, center=ev.tau_bar(s.lam, s.beta)[0])
         W = chunk_length(ev)
-        ch = L.Chunks(ev, W)
-        u, _, p = L.adaptive_map(lambda la, be: L.marginalize(*L.chunk_terms(ch, la, be, dd), dtab))
+        ch = L.chunks_for(ev, ev.snr(), W)
+        u, _, p = L.sky_map(lambda la, be: L.chunk_terms(ch, la, be, dd), dtab, ev.snr())
         st = L.moc_stats(u, p, s.lam, s.beta)
         maps.append(L.flatten(u, p, NSIDE).astype(np.float32))
         rows.append((lead, ev.snr(), W, st["a90"], st["a50"], st["searched"], st["p_cum_true"], time.time() - t))
@@ -127,7 +127,7 @@ def allowed_age(lead, ok):
 
 def collect():
     import pp
-    rows = [np.load(f) for f in sorted(OUT.glob("ev_*.npz"))]
+    rows = [dict(np.load(f)) for f in sorted(OUT.glob("ev_*.npz"))]
     bins = [(30, 60), (14, 30), (7, 14), (3, 7), (1, 3), (0.25, 1)]
     lines = [f"Map update cadence: {len(rows)} injections, intrinsics fixed, nside {NSIDE}.",
              f"Median allowed map age [d] per lead-time bin: TV <= {TV_MAX} | old 90% region holds >= {HOLD_MIN} of the new"

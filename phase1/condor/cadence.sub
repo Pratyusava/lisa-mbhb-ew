@@ -19,7 +19,7 @@ transfer_output_files   = out.npz
 transfer_output_remaps  = "out.npz = ../results/cadence/ev_$INT(Process,%05d).npz"
 
 request_cpus     = 4
-request_memory   = 8GB
+request_memory   = 12GB
 request_disk     = 8GB
 accounting_group = $(ACCT)
 

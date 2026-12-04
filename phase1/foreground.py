@@ -102,9 +102,9 @@ def run_one(i):
                     ("oracle", with_data(ev, ev.h + mod, S_loc))]:
         t = time.time()
         dd = L.delta_grid(e, center=e.tau_bar(s.lam, s.beta)[0])
-        ch = L.Chunks(e, L.DAY)
+        ch = L.chunks_for(e, snr)
         fn = lambda la, be, ch=ch, dd=dd: L.chunk_terms(ch, la, be, dd)
-        u, _, p = L.adaptive_map(lambda la, be: L.marginalize(*fn(la, be), dtab))
+        u, _, p = L.sky_map(fn, dtab, snr)
         st = L.moc_stats(u, p, s.lam, s.beta)
         dm = L.distance_map(fn, u, p, dtab, s.dist)
         for k in ("a90", "a50", "searched", "p_cum_true"):
@@ -126,8 +126,8 @@ def run_one(i):
 def collect():
     from scipy.stats import kstest
     import pp
-    rows = [np.load(f) for f in sorted(OUT.glob("ev_*.npz"))]
-    d = {k: np.array([r[k] for r in rows]) for k in rows[0].files}
+    rows = [dict(np.load(f)) for f in sorted(OUT.glob("ev_*.npz"))]
+    d = {k: np.array([r[k] for r in rows]) for k in rows[0]}
     lines = [f"Foreground-modulation check: {len(rows)} injections (intrinsics at truth). Per map: KS p of the sky / "
              "distance credible level, fraction of truths inside the 90% region; median A90 ratio to stat; median "
              "TV to stat.", ""]
