@@ -8,7 +8,8 @@ N       = 200
 universe           = container
 container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v2.sif
 use_oauth_services = scitokens
-requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF
+# IUCAA-Sarathi excluded: its OSDF cache fails TLS on the image (4 Dec 2026)
+requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF && (TARGET.GLIDEIN_Site =!= "IUCAA-Sarathi")
 
 executable              = run.sh
 arguments               = pp_amis $(Process) 4
@@ -19,7 +20,7 @@ transfer_output_files   = out.npz
 transfer_output_remaps  = "out.npz = ../results/pp_amis/ev_$INT(Process,%05d).npz"
 
 request_cpus     = 4
-request_memory   = 8GB
+request_memory   = 16GB
 request_disk     = 8GB
 accounting_group = $(ACCT)
 
