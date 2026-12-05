@@ -47,7 +47,7 @@ def run_one(j, n_proc):
                truth_p_cum_true=st0["p_cum_true"], truth_a90=st0["a90"], amis_time=time.time() - t,
                total_time=time.time() - t0, theta=L.intrinsics(s),
                **{f"amis_{k}": st[k] for k in ("a90", "a50", "searched", "p_cum_true")},
-               **{f"amis_{k}": info[k] for k in ("ess", "n_samples", "n_rounds", "converged", "theta_peak", "n_opt",
+               **{f"amis_{k}": info[k] for k in ("ess", "n_samples", "n_rounds", "n_draws", "n_sky", "converged", "theta_peak", "n_opt",
                                                    "samples", "log_w")})
     np.savez_compressed(OUT / f"ev_{i:05d}.npz", **out)
     print(f"inj {i} (point {ip}, SNR {snr:.1f}): level truth/AMIS {st0['p_cum_true']:.2f}/{st['p_cum_true']:.2f}, "

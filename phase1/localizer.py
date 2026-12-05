@@ -742,8 +742,8 @@ class MuMap:
         return None
 
 
-def amis_cloud(target, uniq, snr, n_per=150, min_rounds=3, max_rounds=6, ess_min=200.0, df=5.0, widen=1.5, n_proc=1,
-               seed=0, lnmc_range=0.3):
+def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=10, ess_min=400.0, df=5.0, widen=1.5, n_proc=1,
+               seed=0, lnmc_range=0.3, n_sky=128):
     """Sky ln L on pixels uniq, marginalized over the intrinsics by adaptive multiple importance sampling (AMIS) in
     y = (mu1, mu2, logit q', logit chi2') (q', chi2' the fractions of their prior ranges). Same prior and output as
     cloud_sampler (uniform in theta over BOUNDS, lnMc within +-lnmc_range of the trigger; posterior-predictive coarse
@@ -751,7 +751,11 @@ def amis_cloud(target, uniq, snr, n_per=150, min_rounds=3, max_rounds=6, ess_min
     Hessian of ln Z in mu at the peak's (q, chi2), logits ~ N(0, 1.8^2) (close to uniform q, chi2). Later rounds:
     Student-t with the weighted mean and widen x the weighted covariance of all samples. Weights are deterministic
     mixture (balance heuristic) over all proposals, w = Z(theta) |d theta/d y| / mean_r t_r(y), recomputed every
-    round. Stops when the ESS >= ess_min after >= min_rounds rounds (or max_rounds). Each sample costs one target.sky.
+    round, with each proposal weighted by its number of draws (draws whose chi1 or lnMc leaves the prior are redrawn at
+    no cost; they still count). Stops when the ESS >= ess_min after >= min_rounds rounds (or max_rounds).
+    Weights use target(theta), ln Z on the kept coarse pixels (the density Eryn samples; ~1/50 of a full sky
+    evaluation); the map uses n_sky members drawn by weight (systematic resampling), each one target.sky, averaged as
+    posterior-predictive L_i / Z_i like cloud_sampler. (Before 5 Dec 2026 every member was a full sky evaluation.)
     """
     global _TARGET
     from scipy.stats import multivariate_t
@@ -792,43 +796,58 @@ def amis_cloud(target, uniq, snr, n_per=150, min_rounds=3, max_rounds=6, ess_min
     rng = np.random.default_rng(seed)
     loc, S = np.zeros(4), np.diag([0, 0, 1.8 ** 2, 1.8 ** 2])
     S[:2, :2] = Cm
-    props, Y, TH, LJ, LNS = [], [], [], [], []
+    props, n_dr, Y, TH, LJ, LZ = [], [], [], [], [], []
     _TARGET = target
     pool = mp_pool(n_proc)
     try:
         for r in range(max_rounds):
             props.append(multivariate_t(loc=loc, shape=S, df=df, seed=rng.integers(2 ** 31)))
-            y = props[-1].rvs(n_per).reshape(n_per, 4)
-            conv = [to_theta(yi) for yi in y]
-            ok = [i for i in range(n_per) if conv[i][0] is not None]
-            todo = [conv[i][0] for i in ok]
-            lns = pool.map(_target_sky, todo) if pool is not None else [target.sky(t) for t in todo]
-            for k, i in enumerate(ok):
-                Y.append(y[i]); TH.append(conv[i][0]); LJ.append(conv[i][1]); LNS.append(lns[k])
-            Ya, LNa = np.array(Y), np.array(LNS)
-            lz = np.logaddexp.reduce(LNa + np.log(target.area), axis=1)
-            lmix = np.logaddexp.reduce(np.stack([p.logpdf(Ya) for p in props]), axis=0) - np.log(len(props))
-            lq = np.array(LJ) - lmix                       # importance weight without Z
-            lw = lq + lz
+            got, nd = [], 0
+            while len(got) < n_per and nd < 50 * n_per:
+                y = props[-1].rvs(n_per).reshape(n_per, 4)
+                for yi in y:
+                    nd += 1
+                    th, lj = to_theta(yi)
+                    if th is not None:
+                        got.append((yi, th, lj))
+                        if len(got) == n_per:
+                            break
+            n_dr.append(nd)
+            todo = [g[1] for g in got]
+            lzs = pool.map(_target_lnl, todo) if pool is not None else [target(t) for t in todo]
+            for g, l in zip(got, lzs):
+                Y.append(g[0]); TH.append(g[1]); LJ.append(g[2]); LZ.append(l)
+            Ya = np.array(Y)
+            fr = np.array(n_dr, float) / sum(n_dr)
+            lmix = np.logaddexp.reduce(np.stack([p.logpdf(Ya) + np.log(f) for p, f in zip(props, fr)]), axis=0)
+            lw = np.array(LJ) - lmix + np.array(LZ)
             w = np.exp(lw - lw.max())
             w /= w.sum()
             ess = 1 / (w ** 2).sum()
-            log(f"amis: round {r}, {len(ok)}/{n_per} valid, {len(Y)} samples, ESS {ess:.0f}")
+            log(f"amis: round {r}, {n_per}/{nd} draws valid, {len(Y)} samples, ESS {ess:.0f}")
             if r + 1 >= min_rounds and ess >= ess_min:
                 break
             loc = w @ Ya
             d = Ya - loc
             S = widen * (w[:, None] * d).T @ d + 1e-6 * np.eye(4)
+        # systematic resampling by weight -> n_sky members (with multiplicity) for the map
+        cw = np.cumsum(w)
+        pick = np.minimum(np.searchsorted(cw, (rng.uniform() + np.arange(n_sky)) / n_sky), len(w) - 1)
+        uq_i, mult = np.unique(pick, return_counts=True)
+        todo = [TH[i] for i in uq_i]
+        log(f"amis: sky maps for {len(uq_i)} distinct members")
+        LNa = np.array(pool.map(_target_sky, todo) if pool is not None else [target.sky(t) for t in todo])
     finally:
         if pool is not None:
             pool.close()
-    lp = np.logaddexp.reduce((lq - lq.max())[:, None] + LNa, axis=0)        # sum_i (w_i / Z_i) L_i(pix)
+    lzs = np.logaddexp.reduce(LNa + np.log(target.area), axis=1)
+    lp = np.logaddexp.reduce(np.log(mult)[:, None] + LNa - lzs[:, None], axis=0)   # sum_i L_i / Z_i
     lp -= np.logaddexp.reduce(lp + np.log(target.area))
     corr = lp - target.ln0
     parent = ipix >> (2 * (order - target.order))
     return base + corr[parent], dict(theta_peak=thp, lnz_peak=lzp, n_opt=n_opt, samples=np.array(TH), log_w=lw,
-                                     ess=ess, n_samples=len(Y), n_rounds=r + 1, n_draws=n_per * (r + 1),
-                                     converged=ess >= ess_min)
+                                     ess=ess, n_samples=len(Y), n_rounds=r + 1, n_draws=sum(n_dr),
+                                     n_sky=len(uq_i), converged=ess >= ess_min)
 
 
 def mp_pool(n_proc):
