@@ -31,7 +31,7 @@ def load():
     for c in ("peak", "cloud"):
         rr = [r for r in R if f"{c}_dist_p_cum_true" in r]
         if len(rr) >= 30:
-            sets[f"{c} (P-P run, partial)"] = (np.array([int(r["point"]) for r in rr]),
+            sets[f"{c} (P-P run)"] = (np.array([int(r["point"]) for r in rr]),
                                                np.array([float(r[f"{c}_p_cum_true"]) for r in rr]),
                                                np.array([float(r[f"{c}_dist_p_cum_true"]) for r in rr]))
     return sets
