@@ -936,6 +936,9 @@ def _marg(B, M, dtab, n):
                         _ln_rmin(), dtab.R[-1])
 
 
+R_GAUSS = 10.0                                             # _dist_kernel: analytic distance CDF above this r
+
+
 @njit(parallel=True, fastmath=True, cache=True)
 def _dist_kernel(Q, R, X, M11, M22, M12, cs, lwc, psis, lng0, lng1, lng2, dr, lrm0, dlrm, ln_xmin, ln_rmin, ln_xcut,
                  r_top):
@@ -984,6 +987,15 @@ def _dist_kernel(Q, R, X, M11, M22, M12, cs, lwc, psis, lng0, lng1, lng2, dr, lr
                         g1 += e - 5.5 * lr
                         g2 += e - 6.5 * lr
                         gc += e - 4.5 * lr
+                    if r >= R_GAUSS:
+                        # P(rho >= rho_c) / P(rho >= rho_min) from the large-r form of the integrand,
+                        # rho^-4.5 exp(-(rho - r)^2 / 2): Gaussian about its mode, error <= 0.003 for r >= 20. The
+                        # table's ln rho_min grid (step 0.052) is coarser than the width ~1/r there and biases
+                        # this ratio low (-0.06 at r = 40, -0.15 at r >= 80; found 4 Dec 2026).
+                        mo = 0.5 * (r + np.sqrt(max(r * r - 18.0, 0.0)))
+                        sg = np.sqrt(2.0 / (1.0 + 4.5 / (mo * mo)))
+                        fr = math_erfc((np.exp(lrc) - mo) / sg) / math_erfc((np.exp(lrm) - mo) / sg)
+                        gc = g0 + np.log(max(min(fr, 1.0), 1e-300))
                     v[0] = base + g0
                     v[1] = base + 0.5 * np.log(P) + g1
                     v[2] = base + np.log(P) + g2
@@ -999,7 +1011,7 @@ def _dist_kernel(Q, R, X, M11, M22, M12, cs, lwc, psis, lng0, lng1, lng2, dr, lr
     return out
 
 
-def distance_terms(B, M, dtab, d_cut, n=32):
+def distance_terms(B, M, dtab, d_cut, n=64):
     """Per pixel: posterior mean and sd of D [m] and P(D <= d_cut), given the pixel. B (n_pix, n_delta, 2)."""
     xc, wc = roots_legendre(n)
     psis = np.arange(n) * (0.5 * np.pi / n)
@@ -1008,7 +1020,7 @@ def distance_terms(B, M, dtab, d_cut, n=32):
                      M[:, 1, 1].real.copy(), M[:, 0, 1].copy(), xc, np.log(wc / 2), psis, dtab.lng, dtab.lng1,
                      dtab.lng2, dtab.R[1] - dtab.R[0], dtab.LRM[0], dtab.LRM[1] - dtab.LRM[0], np.log(D0 / D_MAX),
                      _ln_rmin(), np.log(D0 / d_cut), dtab.R[-1])
-    am = _amp(B, M, d_cut)                                  # high SNR: amplitude-space integral (see marginalize)
+    am = _amp(B, M, d_cut, qmc=True)                        # high SNR: amplitude-space integral (see marginalize)
     use = am[:, 5] > 0
     o[use] = am[use, :4]
     mean = D0 * np.exp(o[:, 1] - o[:, 0])
@@ -1060,9 +1072,11 @@ def _gh_nodes():
 
 
 @njit(parallel=True, cache=True)                           # no fastmath: empty integrals must stay -inf
-def _amp_kernel(B, M, zn, lwn, ln_xmin, rho_min, ln_xcut, ln_pref):
+def _amp_kernel(B, M, zn, lwn, ln_xmin, rho_min, ln_xcut, ln_pref, exact_cdf):
     """Per pixel: (ln Z, ln Z E[D/D0], ln Z E[(D/D0)^2], ln Z P(D <= D_cut), SNR_hat, usable) on the scale of
-    _marg_kernel. B (n, nd, 2) complex, M (n, 2, 2) complex."""
+    _marg_kernel. B (n, nd, 2) complex, M (n, 2, 2) complex. zn, lwn: standard-normal nodes in 4-d and log weights.
+    P(D <= D_cut): exact_cdf -> weighted fraction of nodes with x >= x_cut (for many nodes, e.g. _qmc_nodes);
+    else a lognormal in x from the node mean and variance of ln x (biased low by ~0.1 at SNR ~100-150: 4 Dec 2026)."""
     n, nd, _ = B.shape
     out = np.empty((n, 6))
     K = len(lwn)
@@ -1101,7 +1115,7 @@ def _amp_kernel(B, M, zn, lwn, ln_xmin, rho_min, ln_xcut, ln_pref):
             if q < best_q - 200.0:
                 continue
             # E_N over nodes of pi(a), pi(a)/x, pi(a)/x^2, and the mean/var of ln x (for the distance CDF)
-            s0, s1, s2, sl, sl2 = 0.0, 0.0, 0.0, 0.0, 0.0
+            s0, s1, s2, sl, sl2, sc = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
             mx = -np.inf
             lpis = np.empty(K)
             lxs = np.empty(K)
@@ -1132,9 +1146,14 @@ def _amp_kernel(B, M, zn, lwn, ln_xmin, rho_min, ln_xcut, ln_pref):
                 s2 += w * np.exp(-2 * lxs[j])
                 sl += w * lxs[j]
                 sl2 += w * lxs[j] * lxs[j]
+                if lxs[j] >= ln_xcut:
+                    sc += w
             mu = sl / s0
             var = max(sl2 / s0 - mu * mu, 1e-30)
-            cdf = 0.5 * math_erfc((ln_xcut - mu) / np.sqrt(2 * var))      # P(x >= x_cut) = P(D <= D_cut)
+            if exact_cdf:
+                cdf = sc / s0                                               # P(x >= x_cut) = P(D <= D_cut)
+            else:
+                cdf = 0.5 * math_erfc((ln_xcut - mu) / np.sqrt(2 * var))
             base = 0.5 * q + lnorm + mx + np.log(s0) - np.log(nd)
             v = np.array([base, base + np.log(s1 / s0), base + np.log(s2 / s0), base + np.log(max(cdf, 1e-300))])
             for c in range(4):
@@ -1150,12 +1169,27 @@ def _amp_kernel(B, M, zn, lwn, ln_xmin, rho_min, ln_xcut, ln_pref):
     return out
 
 
-def _amp(B, M, d_cut=None):
-    """_amp_kernel with this module's prior settings; d_cut [m] for the distance CDF (default D_MAX)."""
-    zn, lwn = _gh_nodes()
+_QMC = None
+
+
+def _qmc_nodes(m=12):
+    """2^m scrambled-Sobol standard normals in 4-d (fixed seed), equal weights: the distance layer's nodes."""
+    global _QMC
+    if _QMC is None or len(_QMC[0]) != 2 ** m:
+        from scipy.stats import qmc
+        from scipy.special import ndtri
+        u = qmc.Sobol(4, scramble=True, seed=20261204).random_base2(m)
+        _QMC = (np.ascontiguousarray(ndtri(np.clip(u, 1e-12, 1 - 1e-12))), np.full(2 ** m, -m * np.log(2.0)))
+    return _QMC
+
+
+def _amp(B, M, d_cut=None, qmc=False):
+    """_amp_kernel with this module's prior settings; d_cut [m] for the distance CDF (default D_MAX). qmc: 4096 Sobol
+    nodes and the exact CDF (distance layer) instead of 3^4 Gauss-Hermite nodes and the lognormal (sky map)."""
+    zn, lwn = _qmc_nodes() if qmc else _gh_nodes()
     ln_pref = np.log(24.0) - 2 * np.log(np.pi) - np.log(3.0)       # 24 (D0/D_MAX)^3 / pi^2 over 3 (D0/D_MAX)^3
     return _amp_kernel(np.ascontiguousarray(B), np.ascontiguousarray(M), zn, lwn, np.log(D0 / D_MAX), RHO_MIN,
-                       np.log(D0 / (d_cut or D_MAX)), ln_pref)
+                       np.log(D0 / (d_cut or D_MAX)), ln_pref, qmc)
 
 
 def marginalize(B, M, dtab, n_nodes=64, n_coarse=16, margin=25.0):
