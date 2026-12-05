@@ -11,6 +11,7 @@ OSDF, container universe, code and inputs sent with each job, results returned b
 | `cadence.sub` | Map update cadence: 120 jobs (P-P injections 0-119), 4 CPUs, 8 GB, ~1-15 min each -> `../results/cadence/ev_XXXXX.npz` |
 | `foreground.sub` | Foreground-modulation check: 1200 jobs (P-P injections 0-1199), 4 CPUs, 8 GB, ~1-2 min each -> `../results/foreground/ev_XXXXX.npz` |
 | `area_lead.sub` | Sky area vs lead time on (M_src, z): 800 jobs (20 cells x 40 sources), 4 CPUs, 12 GB, ~1-5 min each -> `../results/area_lead/ev_XXXXX.npz` |
+| `area_lead_cloud.sub` | Fig. 7 with the AMIS cloud (`area_lead.py cloud`): same 800 sources, cloud map whenever the truth A90 < 3000 deg2, 4 CPUs, 16 GB, ~5 min per map -> `../results/area_lead_cloud/ev_XXXXX.npz` |
 | `pp_redist.sub` | Redo only the truth/peak distance layers of `../results/pp/ev_XXXXX.npz` in place (fixed distance CDF, 4 Dec 2026): 600 jobs, 4 CPUs, 8 GB, ~1 min each |
 | `pp_amis.sub` | AMIS template cloud (localizer.amis_cloud) on the 200 pp.py injections at the 2e5 points: 200 jobs, 4 CPUs, 16 GB (each forked worker holds its own sky arrays), ~5 min each -> `../results/pp_amis/ev_XXXXX.npz` (J; pp.py index inside) |
 | `pp_hi.sub` | High-SNR P-P (SNR >= 100, D_MAX 15 Gpc, intrinsics at truth): 300 jobs (3 points x 100), 4 CPUs, 12 GB, ~1 min each -> `../results/pp_hi/ev_XXXXX.npz` |

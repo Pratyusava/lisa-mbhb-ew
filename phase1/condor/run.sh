@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs inside the image (container_image) in the job sandbox.  run.sh pp|testb_cloud|cadence|foreground|area_lead|pp_hi|pp_amis|pp_redist INDEX N_PROC
+# Runs inside the image (container_image) in the job sandbox.  run.sh pp|testb_cloud|cadence|foreground|area_lead|area_lead_cloud|pp_hi|pp_amis|pp_redist INDEX N_PROC
 # The sandbox holds localizer.py, the driver and cache/ (distance table); the result is returned as out.npz.
 set -euo pipefail
 export HOME=$PWD MPLCONFIGDIR=$PWD NUMBA_CACHE_DIR=$PWD/numba_cache MPLBACKEND=Agg \
@@ -12,6 +12,7 @@ case "$1" in
   cadence)     NUMBA_NUM_THREADS="$3" $PY cadence.py run "$2" "$3" ;;
   foreground)  NUMBA_NUM_THREADS="$3" $PY foreground.py run "$2" ;;
   area_lead)   NUMBA_NUM_THREADS="$3" $PY area_lead.py run "$2" ;;
+  area_lead_cloud) NUMBA_NUM_THREADS=1 $PY area_lead.py cloud "$2" "$3" ;;
   pp_hi)       NUMBA_NUM_THREADS="$3" $PY pp_hi.py run "$2" ;;
   pp_amis)     NUMBA_NUM_THREADS=1 $PY pp_amis.py run "$2" "$3" ;;
   pp_redist)   NUMBA_NUM_THREADS="$3" $PY pp.py redist "$2" ;;

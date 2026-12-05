@@ -1,9 +1,11 @@
 """Fig. 7 (paper I): fraction of sources with a 90% sky area below 10, 100 and 1000 deg2 vs lead time, per source-frame
 mass (columns) and redshift (curves). Fraction over all N_DRAW sources of a cell (sources below SNR 8 count as not
-localized), so the curves have no selection bias. Source: results/area_lead (area_lead.py; intrinsics at truth).
-  python plot_area_lead.py              # -> results/fig7_area_lead.pdf, .png
+localized), so the curves have no selection bias. Source: results/area_lead (area_lead.py; intrinsics at truth) or,
+with --cloud, results/area_lead_cloud (maps marginalized over the intrinsics by the AMIS cloud).
+  python plot_area_lead.py [--cloud]    # -> results/fig7_area_lead[_cloud].pdf, .png
 """
 import glob
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -19,12 +21,14 @@ ZCOL = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0e3d7e"]              # on
 
 
 def main():
-    rows = [dict(np.load(f)) for f in sorted(glob.glob(str(RES / "area_lead/ev_*.npz")))]
+    cloud = "--cloud" in sys.argv
+    rows = [dict(np.load(f)) for f in sorted(glob.glob(str(RES / f"area_lead{'_cloud' if cloud else ''}/ev_*.npz")))]
+    key = "cloud_a90" if cloud else "a90"
     leads = np.array(A.LEADS)
     fig, axes = plt.subplots(len(THRESH), len(A.M_SRC), figsize=(12, 8.2), sharex=True, sharey=True)
     for c, M in enumerate(A.M_SRC):
         for zi, z in enumerate(A.Z):
-            a = np.array([r["a90"] for r in rows if float(r["M_src"]) == M and float(r["z"]) == z])
+            a = np.array([r[key] for r in rows if float(r["M_src"]) == M and float(r["z"]) == z])
             for t, th in enumerate(THRESH):
                 frac = (np.nan_to_num(a, nan=np.inf) < th).mean(0)
                 ax = axes[t, c]
@@ -47,8 +51,8 @@ def main():
     axes[0, 0].legend(frameon=False, fontsize=8, loc="upper left")
     fig.tight_layout()
     for ext in ("pdf", "png"):
-        fig.savefig(RES / f"fig7_area_lead.{ext}", dpi=150)
-    print(RES / "fig7_area_lead.png")
+        fig.savefig(RES / f"fig7_area_lead{'_cloud' if cloud else ''}.{ext}", dpi=150)
+    print(RES / f"fig7_area_lead{'_cloud' if cloud else ''}.png")
 
 
 if __name__ == "__main__":
