@@ -3,12 +3,13 @@
 # Submit from citlogin0 (see README.md). Set ACCT (accounting tag) and AE_USER (albert.einstein username).
 ACCT    = CHANGE_ME
 AE_USER = CHANGE_ME
-N       = 600
+N       = 1200
 
 universe           = container
 container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v2.sif
 use_oauth_services = scitokens
-requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF
+# IUCAA-Sarathi excluded: its OSDF cache fails TLS on the image (4 Dec 2026)
+requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF && (TARGET.GLIDEIN_Site =!= "IUCAA-Sarathi")
 
 executable              = run.sh
 arguments               = foreground $(Process) 4

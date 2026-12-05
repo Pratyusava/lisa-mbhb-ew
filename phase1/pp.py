@@ -19,6 +19,9 @@ and put some sources beyond D_MAX: the 3e6 points failed P-P for that reason.)
 Usage (one job per index range; jobs are independent, results/pp/ev_XXXXX.npz):
   python pp.py run START COUNT [N_PROC]     # injections START .. START+COUNT-1
   python pp.py collect                       # -> results/pp_summary.npz and a P-P table
+  python pp.py redist I                      # recompute only the truth/peak distance layers of ev_I (fixed
+                                             # distance CDF, 4 Dec 2026); reads ./ev_I.npz or results/pp/ev_I.npz,
+                                             # writes results/pp_redist/ev_I.npz (old levels kept as *_v1)
 Injection i is a deterministic function of (SEED, i), so jobs can be split any way.
 """
 import os
@@ -119,6 +122,35 @@ def run_one(i, n_proc):
           f"{out['total_time']:.0f} s", flush=True)
 
 
+def redist(i):
+    import localizer as L
+    src_f = Path(f"ev_{i:05d}.npz")
+    r = dict(np.load(src_f if src_f.exists() else OUT / src_f))
+    ip, lead, src, snr, noise_seed = injection(i)
+    L.RHO_MIN = SNR_MIN
+    t0 = time.time()
+    dtab = L.DistanceTable()
+    ev = L.Event(_MODEL, src, lead=lead * L.DAY, noise_seed=noise_seed, target_snr=snr)
+    s = ev.truth
+    dd = L.delta_grid(ev, center=ev.tau_bar(s.lam, s.beta)[0])
+    ch = L.chunks_for(ev, snr)
+    tg = L.IntrinsicTarget(ch, dd, dtab, s, snr)
+    tp, cc = tg.member(r["eryn_theta_peak"])
+    ddp = cc - tg.c0 + dd
+    fns = {"truth": lambda la, be: L.chunk_terms(ch, la, be, dd),
+           "peak": lambda la, be: L.chunk_terms(ch, la, be, ddp, tmpl=tp)}
+    for name, fn in fns.items():
+        r[f"{name}_dist_p_cum_true_v1"] = r[f"{name}_dist_p_cum_true"]
+        for k, v in L.distance_map(fn, r[f"{name}_uniq"], r[f"{name}_prob"].astype(float), dtab, s.dist).items():
+            r[f"{name}_{k}"] = v
+    out = RES / "pp_redist"
+    out.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(out / f"ev_{i:05d}.npz", **r)
+    print(f"inj {i}: distance level truth {float(r['truth_dist_p_cum_true_v1']):.3f} -> {r['truth_dist_p_cum_true']:.3f}, "
+          f"peak {float(r['peak_dist_p_cum_true_v1']):.3f} -> {r['peak_dist_p_cum_true']:.3f}, {time.time() - t0:.0f} s",
+          flush=True)
+
+
 def collect():
     from scipy.stats import kstest
     files = sorted(OUT.glob("ev_*.npz"))
@@ -153,6 +185,9 @@ def main():
         for i in range(start, start + count):
             if not (OUT / f"ev_{i:05d}.npz").exists():
                 run_one(i, n_proc)
+    elif sys.argv[1] == "redist":
+        os.environ.setdefault("NUMBA_NUM_THREADS", "4")
+        redist(int(sys.argv[2]))
     elif sys.argv[1] == "collect":
         collect()
 

@@ -1,0 +1,32 @@
+# Redo only the distance layers of the pp.py truth/peak maps with the fixed distance CDF (4 Dec 2026): one job per
+# injection, reads and overwrites ../results/pp/ev_XXXXX.npz (old levels kept as *_v1). From phase1/condor.
+# Submit from citlogin0 (see README.md). Set ACCT (accounting tag) and AE_USER (albert.einstein username).
+ACCT    = CHANGE_ME
+AE_USER = CHANGE_ME
+N       = 600
+
+universe           = container
+container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v2.sif
+use_oauth_services = scitokens
+# IUCAA-Sarathi excluded: its OSDF cache fails TLS on the image (4 Dec 2026)
+requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF && (TARGET.GLIDEIN_Site =!= "IUCAA-Sarathi")
+
+executable              = run.sh
+arguments               = pp_redist $(Process) 4
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = ../localizer.py, ../pp.py, ../cache, ../results/pp/ev_$INT(Process,%05d).npz
+transfer_output_files   = out.npz
+transfer_output_remaps  = "out.npz = ../results/pp/ev_$INT(Process,%05d).npz"
+
+request_cpus     = 4
+request_memory   = 8GB
+request_disk     = 8GB
+accounting_group = $(ACCT)
+
+output = logs/pp_redist.$(Process).out
+error  = logs/pp_redist.$(Process).err
+log    = logs/pp_redist.log
+stream_output = True
+stream_error  = True
+queue $(N)

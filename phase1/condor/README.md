@@ -9,8 +9,9 @@ OSDF, container universe, code and inputs sent with each job, results returned b
 | `run.sh` | Runs inside the container in the job sandbox; one event; result returned as `out.npz` |
 | `testb_cloud.sub` | Test B with the template cloud: 12 jobs, 8 CPUs, 32 GB, ~30-60 min each -> `../results/testb_cloud/ev_XX.npz` |
 | `cadence.sub` | Map update cadence: 120 jobs (P-P injections 0-119), 4 CPUs, 8 GB, ~1-15 min each -> `../results/cadence/ev_XXXXX.npz` |
-| `foreground.sub` | Foreground-modulation check: 600 jobs (P-P injections 0-599), 4 CPUs, 8 GB, ~1-2 min each -> `../results/foreground/ev_XXXXX.npz` |
+| `foreground.sub` | Foreground-modulation check: 1200 jobs (P-P injections 0-1199), 4 CPUs, 8 GB, ~1-2 min each -> `../results/foreground/ev_XXXXX.npz` |
 | `area_lead.sub` | Sky area vs lead time on (M_src, z): 800 jobs (20 cells x 40 sources), 4 CPUs, 12 GB, ~1-5 min each -> `../results/area_lead/ev_XXXXX.npz` |
+| `pp_redist.sub` | Redo only the truth/peak distance layers of `../results/pp/ev_XXXXX.npz` in place (fixed distance CDF, 4 Dec 2026): 600 jobs, 4 CPUs, 8 GB, ~1 min each |
 | `pp_amis.sub` | AMIS template cloud (localizer.amis_cloud) on the 200 pp.py injections at the 2e5 points: 200 jobs, 4 CPUs, 16 GB (each forked worker holds its own sky arrays), ~15 min each -> `../results/pp_amis/ev_XXXXX.npz` (J; pp.py index inside) |
 | `pp_hi.sub` | High-SNR P-P (SNR >= 100, D_MAX 15 Gpc, intrinsics at truth): 300 jobs (3 points x 100), 4 CPUs, 12 GB, ~1 min each -> `../results/pp_hi/ev_XXXXX.npz` |
 | `pp.sub` | P-P test: 600 jobs (one injection each), 8 CPUs, 32 GB, ~15-70 min each -> `../results/pp/ev_XXXXX.npz` |
@@ -37,6 +38,7 @@ condor_submit cadence.sub                 # after mkdir -p ../results/cadence
 condor_submit foreground.sub              # after mkdir -p ../results/foreground
 condor_submit area_lead.sub               # after mkdir -p ../results/area_lead
 condor_submit pp_hi.sub                   # after mkdir -p ../results/pp_hi
+condor_submit pp_redist.sub               # then python pp.py collect
 condor_submit pp_amis.sub                 # after mkdir -p ../results/pp_amis
 
 cd .. && apptainer exec ../lisa-v2.sif python testb_cloud.py collect   # -> results/testb_cloud_table.txt
