@@ -517,12 +517,8 @@ class IntrinsicTarget:
         self.area = uniq_area(self.uniq_c)
         self.resp = ch.response(self.cl, self.cb)
         self.ln0 = marginalize(*chunk_terms(ch, self.cl, self.cb, dd0, resp=self.resp), dtab)
-        p0 = np.exp(self.ln0 - self.ln0.max())
-        srt = np.argsort(p0)[::-1]
-        self.keep = srt[:min(max_pix, np.searchsorted(np.cumsum(p0[srt]) / p0.sum(), 0.999) + 1)]
-        self.best = srt[:top]
-        self.sub_k = (self.resp[0][:, :, self.keep], self.resp[1][self.keep])
-        self.sub_b = (self.resp[0][:, :, self.best], self.resp[1][self.best])
+        self.top = top
+        self._select(max_pix)
         Fi = chirp_fisher(ch.ev, center_src, snr)
         self.C = np.linalg.inv(Fi)
         self.step, self.c0 = dd0[1] - dd0[0], 0.5 * (dd0[0] + dd0[-1])
@@ -537,6 +533,26 @@ class IntrinsicTarget:
         sig_f = np.sqrt((w * (ch.ev.f - (w * ch.ev.f).sum()) ** 2).sum())
         self.coarse = max(self.step, 0.25 / (2 * np.pi * sig_f))           # quarter of the F-statistic envelope width
         self.n_eval = 0
+
+    def _select(self, max_pix):
+        p0 = np.exp(self.ln0 - self.ln0.max()) * self.area
+        srt = np.argsort(p0)[::-1]
+        self.keep = srt[:min(max_pix, np.searchsorted(np.cumsum(p0[srt]) / p0.sum(), 0.999) + 1)]
+        self.best = srt[:self.top]
+        self.sub_k = (self.resp[0][:, :, self.keep], self.resp[1][self.keep])
+        self.sub_b = (self.resp[0][:, :, self.best], self.resp[1][self.best])
+
+    def use_pixels(self, uniq, max_pix=256):
+        """Evaluate ln Z and the member maps on the multi-order pixels uniq (the base adaptive map) instead of the
+        coarse grid. Needed when the map is narrower than a coarse pixel (SNR >~ 60): coarse-pixel centres then sample
+        a peaked L erratically, which corrupts both Z(theta) and the grafted correction."""
+        self.uniq_c = np.asarray(uniq)
+        self.cl, self.cb = uniq_lam_beta(self.uniq_c)
+        self.area = uniq_area(self.uniq_c)
+        self.resp = self.ch.response(self.cl, self.cb)
+        self.ln0 = marginalize(*chunk_terms(self.ch, self.cl, self.cb, self.dd0, resp=self.resp), self.dtab)
+        self.order = None
+        self._select(max_pix)
 
     def member(self, th):
         """Template and arrival-grid centre: coarse search of the F-statistic envelope (low table accuracy), then a
@@ -558,7 +574,7 @@ class IntrinsicTarget:
         return np.logaddexp.reduce(ln + np.log(self.area[self.keep]))
 
     def sky(self, th):
-        """ln L(theta) on all coarse pixels."""
+        """ln L(theta) on all pixels (coarse grid, or uniq after use_pixels)."""
         t, cc = self.member(th)
         return marginalize(*chunk_terms(self.ch, self.cl, self.cb, cc - self.c0 + self.dd0, tmpl=t, resp=self.resp),
                            self.dtab)
@@ -742,12 +758,15 @@ class MuMap:
         return None
 
 
-def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=10, ess_min=400.0, df=5.0, widen=1.5, n_proc=1,
-               seed=0, lnmc_range=0.3, n_sky=128):
+def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_min=400.0, df=5.0, widen=1.5, n_proc=1,
+               seed=0, lnmc_range=0.3, n_sky=128, fine=True):
     """Sky ln L on pixels uniq, marginalized over the intrinsics by adaptive multiple importance sampling (AMIS) in
     y = (mu1, mu2, logit q', logit chi2') (q', chi2' the fractions of their prior ranges). Same prior and output as
-    cloud_sampler (uniform in theta over BOUNDS, lnMc within +-lnmc_range of the trigger; posterior-predictive coarse
-    map grafted onto the base map). Round 0: Student-t (df) at the ln Z peak, (mu1, mu2) block = 4x the inverse
+    cloud_sampler (uniform in theta over BOUNDS, lnMc within +-lnmc_range of the trigger). fine=True (default since
+    6 Dec 2026): ln Z and the member maps are evaluated on the base map's own multi-order pixels uniq (target.use_pixels),
+    and the posterior-predictive map is returned on them directly. fine=False is the old scheme (coarse nside-16 ln Z and
+    a coarse correction grafted onto the base map), which collapses above SNR ~60, where the map is narrower than a
+    coarse pixel. Round 0: Student-t (df) at the ln Z peak, (mu1, mu2) block = 4x the inverse
     Hessian of ln Z in mu at the peak's (q, chi2), logits ~ N(0, 1.8^2) (close to uniform q, chi2). Later rounds:
     Student-t with the weighted mean and widen x the weighted covariance of all samples. Weights are deterministic
     mixture (balance heuristic) over all proposals, w = Z(theta) |d theta/d y| / mean_r t_r(y), recomputed every
@@ -760,9 +779,12 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=10, ess_mi
     global _TARGET
     from scipy.stats import multivariate_t
     ch, dd0, dtab, ev = target.ch, target.dd0, target.dtab, target.ch.ev
-    lam, beta = uniq_lam_beta(uniq)
-    order, ipix = uniq_order_ipix(uniq)
-    base = marginalize(*chunk_terms(ch, lam, beta, dd0), dtab)
+    if fine:
+        target.use_pixels(uniq)
+    else:
+        lam, beta = uniq_lam_beta(uniq)
+        order, ipix = uniq_order_ipix(uniq)
+        base = marginalize(*chunk_terms(ch, lam, beta, dd0), dtab)
     thp, lzp, _ = find_peak(target)
     n_opt = target.n_eval
     lm0 = intrinsics(target.src)[0]
@@ -843,9 +865,12 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=10, ess_mi
     lzs = np.logaddexp.reduce(LNa + np.log(target.area), axis=1)
     lp = np.logaddexp.reduce(np.log(mult)[:, None] + LNa - lzs[:, None], axis=0)   # sum_i L_i / Z_i
     lp -= np.logaddexp.reduce(lp + np.log(target.area))
-    corr = lp - target.ln0
-    parent = ipix >> (2 * (order - target.order))
-    return base + corr[parent], dict(theta_peak=thp, lnz_peak=lzp, n_opt=n_opt, samples=np.array(TH), log_w=lw,
+    if fine:
+        out = lp
+    else:
+        parent = ipix >> (2 * (order - target.order))
+        out = base + (lp - target.ln0)[parent]
+    return out, dict(theta_peak=thp, lnz_peak=lzp, n_opt=n_opt, samples=np.array(TH), log_w=lw,
                                      ess=ess, n_samples=len(Y), n_rounds=r + 1, n_draws=sum(n_dr),
                                      n_sky=len(uq_i), converged=ess >= ess_min)
 
