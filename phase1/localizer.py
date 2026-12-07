@@ -741,8 +741,9 @@ class MuMap:
             J[:, k] = (self.mu(th + d)[0] - self.mu(th - d)[0]) / (2 * h)
         return J
 
-    def inverse(self, m, q, c2, guess, tol=1e-9):
-        """theta with mu(theta) = m at (q, chi2), by Newton in (lnMc, chi1) from guess; None if it fails."""
+    def inverse(self, m, q, c2, guess, tol=1e-6):
+        """theta with mu(theta) = m at (q, chi2), by Newton in (lnMc, chi1) from guess; None if it fails. tol 1e-6 (mu
+        widths ~1): roundoff in mu is ~3e-8 at SNR 235, so the old 1e-9 failed ~half the draws there."""
         x = np.array(guess, float)
         for _ in range(40):
             th = np.array([x[0], q, x[1], c2])
@@ -766,8 +767,10 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     6 Dec 2026): ln Z and the member maps are evaluated on the base map's own multi-order pixels uniq (target.use_pixels),
     and the posterior-predictive map is returned on them directly. fine=False is the old scheme (coarse nside-16 ln Z and
     a coarse correction grafted onto the base map), which collapses above SNR ~60, where the map is narrower than a
-    coarse pixel. Round 0: Student-t (df) at the ln Z peak, (mu1, mu2) block = 4x the inverse
-    Hessian of ln Z in mu at the peak's (q, chi2), logits ~ N(0, 1.8^2) (close to uniform q, chi2). Later rounds:
+    coarse pixel. Round 0: Student-t (df) at the ln Z peak moved by one Newton step, shape = (-H/4 + P0)^-1, H the 4x4
+    Hessian of ln Z in y (per-axis steps shrunk until the drop is <= 2) and P0 = 1/1.8^2 on the logits (N(0, 1.8^2) is
+    close to uniform q, chi2). Before 6 Dec 2026 only the (mu1, mu2) block was used, with the logits at N(0, 1.8^2):
+    at SNR ~200 logit q has sd ~0.02, so round 0 had ESS ~1. Later rounds:
     Student-t with the weighted mean and widen x the weighted covariance of all samples. Weights are deterministic
     mixture (balance heuristic) over all proposals, w = Z(theta) |d theta/d y| / mean_r t_r(y), recomputed every
     round, with each proposal weighted by its number of draws (draws whose chi1 or lnMc leaves the prior are redrawn at
@@ -792,21 +795,6 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     mm = MuMap(ev, snr, thp)
     g0 = (thp[0], thp[2])
 
-    def lz_mu(m):
-        th = mm.inverse(m, thp[1], thp[3], g0)
-        return target(th) if th is not None else -np.inf
-
-    h, H = 0.5, np.empty((2, 2))
-    for a in range(2):
-        ea = np.eye(2)[a] * h
-        H[a, a] = (lz_mu(ea) - 2 * lzp + lz_mu(-ea)) / h ** 2
-        eb = np.eye(2)[1 - a] * h
-        if a == 0:
-            H[0, 1] = H[1, 0] = (lz_mu(ea + eb) - lz_mu(ea - eb) - lz_mu(-ea + eb) + lz_mu(-ea - eb)) / (4 * h * h)
-    ok_h = np.all(np.isfinite(H)) and np.all(np.linalg.eigvalsh(-H) > 0)
-    Cm = 4.0 * np.linalg.inv(-H) if ok_h else 25.0 * np.eye(2)
-    log(f"amis: peak after {n_opt} evaluations, ln Z {lzp:.2f}, mu sd {np.sqrt(np.diag(Cm) / 4).round(2)}")
-
     def to_theta(y):
         uq, uc = 1 / (1 + np.exp(-y[2])), 1 / (1 + np.exp(-y[3]))
         th = mm.inverse(y[:2], qa + uq * (qb - qa), ca + uc * (cb - ca), g0)
@@ -815,9 +803,45 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
         return th, (-np.log(abs(np.linalg.det(mm.jac(th)))) + np.log((qb - qa) * uq * (1 - uq))
                     + np.log((cb - ca) * uc * (1 - uc)))
 
+    # round-0 proposal: 4x4 Hessian of ln Z in y at the peak, per-axis steps shrunk until the drop is <= 2 (at SNR ~200
+    # logit q has sd ~0.02, 1/100 of the prior-like 1.8), one Newton step to recentre, logit precision + 1/1.8^2
+    lg = lambda x, a, b: np.log((x - a) / (b - x))
+    y0 = np.array([0.0, 0.0, lg(thp[1], qa, qb), lg(thp[3], ca, cb)])
+
+    def lz_y(y):
+        th = to_theta(y)[0]
+        return target(th) if th is not None else -np.inf
+
+    E, hs, fp, fm = np.eye(4), np.full(4, 0.5), np.empty(4), np.empty(4)
+    for a in range(4):
+        for _ in range(8):
+            fp[a], fm[a] = lz_y(y0 + hs[a] * E[a]), lz_y(y0 - hs[a] * E[a])
+            if np.isfinite(fp[a]) and np.isfinite(fm[a]) and lzp - max(fp[a], fm[a]) <= 2:
+                break
+            hs[a] /= 3
+    H = np.diag((fp - 2 * lzp + fm) / hs ** 2)
+    for a in range(4):
+        for b in range(a + 1, 4):
+            ea, eb = hs[a] * E[a], hs[b] * E[b]
+            H[a, b] = H[b, a] = (lz_y(y0 + ea + eb) - lz_y(y0 + ea - eb) - lz_y(y0 - ea + eb)
+                                 + lz_y(y0 - ea - eb)) / (4 * hs[a] * hs[b])
+    P0 = np.diag([0, 0, 1.8 ** -2, 1.8 ** -2])
+    ok_h = np.all(np.isfinite(H)) and np.all(np.linalg.eigvalsh(-H) > 0)
+    if not ok_h:   # keep the correlations, floor the curvature at 0.16 (sd 2.5, flat mu1) along bad eigen-directions
+        if not np.all(np.isfinite(H)):
+            H = np.diag(np.where(np.isfinite(np.diag(H)) & (np.diag(H) < 0), np.diag(H), -0.16))
+        ev_, V_ = np.linalg.eigh(-H)
+        H = -(V_ * np.maximum(ev_, 0.16)) @ V_.T
+    S = np.linalg.inv(-H / 4 + P0)
+    loc = y0.copy()
+    if ok_h:
+        step = np.linalg.solve(-H, (fp - fm) / (2 * hs))
+        if np.sqrt(step @ -H @ step) < 3:
+            loc = y0 + step
+    log(f"amis: peak after {n_opt} evaluations, ln Z {lzp:.2f}, Hessian {'ok' if ok_h else 'clipped'}, "
+        f"y sd {np.sqrt(np.diag(S) / 4).round(3)}")
+
     rng = np.random.default_rng(seed)
-    loc, S = np.zeros(4), np.diag([0, 0, 1.8 ** 2, 1.8 ** 2])
-    S[:2, :2] = Cm
     props, n_dr, Y, TH, LJ, LZ = [], [], [], [], [], []
     _TARGET = target
     pool = mp_pool(n_proc)
