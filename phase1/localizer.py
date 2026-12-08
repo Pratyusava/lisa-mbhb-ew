@@ -385,7 +385,8 @@ def best_arrival(ch, tmpl, lam, beta, center, half_width, step, resp=None, acc=4
     sky pixels (lam, beta): locates each cloud member on the Mc-t_c ridge without a Fisher prediction."""
     dd = center + np.arange(-half_width, half_width + step, step)
     B, M = chunk_terms(ch, lam, beta, dd, tmpl=tmpl, resp=resp, acc=acc)
-    F = 0.5 * np.einsum("ndi,nij,ndj->nd", B, np.linalg.inv(M), np.conj(B)).real   # F = B^T M^-1 B* / 2
+    ridge = 1e-12 * np.abs(np.trace(M, axis1=-2, axis2=-1))[..., None, None] * np.eye(M.shape[-1]) + 1e-300
+    F = 0.5 * np.einsum("ndi,nij,ndj->nd", B, np.linalg.inv(M + ridge), np.conj(B)).real   # F = B^T M^-1 B* / 2
     i = np.unravel_index(F.argmax(), F.shape)
     return dd[i[1]], F[i]
 
@@ -569,10 +570,16 @@ class IntrinsicTarget:
         if np.any(th < BOUNDS[:, 0]) or np.any(th > BOUNDS[:, 1]):
             return -np.inf
         self.n_eval += 1
-        t, cc = self.member(th)
+        try:
+            t, cc = self.member(th)
+        except np.linalg.LinAlgError:
+            return -np.inf
+        if not t.w_snr.any():   # whole template outside the data window
+            return -np.inf
         ln = marginalize(*chunk_terms(self.ch, self.cl[self.keep], self.cb[self.keep], cc - self.c0 + self.dd0,
                                       tmpl=t, resp=self.sub_k), self.dtab)
-        return np.logaddexp.reduce(ln + np.log(self.area[self.keep]))
+        lz = np.logaddexp.reduce(ln + np.log(self.area[self.keep]))
+        return lz if np.isfinite(lz) or lz == -np.inf else -np.inf   # NaN -> -inf (it poisoned the AMIS covariance)
 
     def sky(self, th):
         """ln L(theta) on all pixels (coarse grid, or uniq after use_pixels)."""
@@ -869,6 +876,10 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
             fr = np.array(n_dr, float) / sum(n_dr)
             lmix = np.logaddexp.reduce(np.stack([p.logpdf(Ya) + np.log(f) for p, f in zip(props, fr)]), axis=0)
             lw = np.array(LJ) - lmix + np.array(LZ)
+            lw[np.isnan(lw)] = -np.inf
+            if not np.isfinite(lw.max()):   # no sample with finite weight yet: redraw from the same proposal
+                log(f"amis: round {r}, no finite weight")
+                continue
             w = np.exp(lw - lw.max())
             w /= w.sum()
             ess = 1 / (w ** 2).sum()
