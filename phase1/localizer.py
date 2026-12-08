@@ -24,6 +24,7 @@ frequency f_k: F_jc(f, t(f)) ~ F_jc(f_k, t_k) (f/f_k)^2 and phiR ~ 2 pi f tau_k.
     M_ij = sum_{c,k} F_ick conj(F_jck) s_ck,  s_ck = 4 df sum_{f in k} (f/f_k)^4 |h0|^2 / S_c.
 z_ck is tabulated (demodulated by exp(2 pi i f_k x)) on a fine grid and interpolated per pixel.
 """
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -685,10 +686,10 @@ def cloud_sampler(target, uniq, nwalkers=32, ntemps=2, burn=100, block=100, max_
         ind = kept[::step].reshape(-1, 4)
         pick = ind[rng.choice(len(ind), min(n_sky, len(ind)), replace=False)]
         log(f"cloud: sky maps for {len(pick)} samples")
-        lns = np.array(pool.map(_target_sky, list(pick)) if pool is not None else [target.sky(t) for t in pick])
+        lns = np.array(pmap(pool, _target_sky, list(pick)) if pool is not None else [target.sky(t) for t in pick])
     finally:
         if pool is not None:
-            pool.close()
+            pool.terminate()   # results are in (pmap exits hard on a dead worker)
     lns -= np.logaddexp.reduce(lns + np.log(target.area), axis=1)[:, None]   # L_i / Z_i
     corr = np.logaddexp.reduce(lns, axis=0) - target.ln0
     parent = ipix >> (2 * (order - target.order))
@@ -860,7 +861,7 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
                             break
             n_dr.append(nd)
             todo = [g[1] for g in got]
-            lzs = pool.map(_target_lnl, todo) if pool is not None else [target(t) for t in todo]
+            lzs = pmap(pool, _target_lnl, todo) if pool is not None else [target(t) for t in todo]
             for g, l in zip(got, lzs):
                 Y.append(g[0]); TH.append(g[1]); LJ.append(g[2]); LZ.append(l)
             Ya = np.array(Y)
@@ -882,10 +883,10 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
         uq_i, mult = np.unique(pick, return_counts=True)
         todo = [TH[i] for i in uq_i]
         log(f"amis: sky maps for {len(uq_i)} distinct members")
-        LNa = np.array(pool.map(_target_sky, todo) if pool is not None else [target.sky(t) for t in todo])
+        LNa = np.array(pmap(pool, _target_sky, todo) if pool is not None else [target.sky(t) for t in todo])
     finally:
         if pool is not None:
-            pool.close()
+            pool.terminate()   # results are in (pmap exits hard on a dead worker)
     lzs = np.logaddexp.reduce(LNa + np.log(target.area), axis=1)
     lp = np.logaddexp.reduce(np.log(mult)[:, None] + LNa - lzs[:, None], axis=0)   # sum_i L_i / Z_i
     lp -= np.logaddexp.reduce(lp + np.log(target.area))
@@ -904,6 +905,20 @@ def mp_pool(n_proc):
         return None
     import multiprocessing as mp
     return mp.get_context("fork").Pool(n_proc)
+
+
+def pmap(pool, f, xs, timeout=7200.0):
+    """pool.map with a timeout [s]. If a worker dies (e.g. killed for memory), Pool.map waits forever, and if it died
+    holding the task-queue lock even pool.terminate() deadlocks. So on timeout kill the workers and exit hard (status 3):
+    a cluster job then fails and is held instead of hanging (7 Dec 2026: ~40 Fig. 7 jobs hung for > 1 d)."""
+    import multiprocessing as mp
+    try:
+        return pool.map_async(f, xs).get(timeout)
+    except mp.TimeoutError:
+        log(f"pmap: no result after {timeout:.0f} s (dead worker?); exiting")
+        for w in pool._pool:
+            w.kill()
+        os._exit(3)
 
 
 # ---------------------------------------------------------------- marginalization

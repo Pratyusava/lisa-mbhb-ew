@@ -1,0 +1,34 @@
+# Rerun selected indices of one task (e.g. hung or lost jobs). From phase1/condor, with the indices one per line in
+# redo_<TASK>.txt:
+#   condor_q <CLUSTER> -run -af ProcId > redo_area_lead_cloud.txt && condor_rm <CLUSTER>
+#   condor_submit -a "TASK = area_lead_cloud" redo.sub
+# TASK = area_lead_cloud | pp_amis (any run.sh task whose driver is in transfer_input_files). Logs: logs/<TASK>.<J>.redo.*
+# Set ACCT (accounting tag) and AE_USER (albert.einstein username).
+ACCT    = CHANGE_ME
+AE_USER = CHANGE_ME
+TASK    = area_lead_cloud
+
+universe           = container
+container_image    = osdf:///igwn/cit/staging/$(AE_USER)/lisa-v2.sif
+use_oauth_services = scitokens
+requirements       = HAS_SINGULARITY && SINGULARITY_CAN_USE_SIF && (TARGET.GLIDEIN_Site =!= "IUCAA-Sarathi")
+
+executable              = run.sh
+arguments               = $(TASK) $(J) 4
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = ../localizer.py, ../area_lead.py, ../pp.py, ../pp_amis.py, ../cache
+transfer_output_files   = out.npz
+transfer_output_remaps  = "out.npz = ../results/$(TASK)/ev_$INT(J,%05d).npz"
+
+request_cpus     = 4
+request_memory   = 24GB
+request_disk     = 8GB
+accounting_group = $(ACCT)
+
+output = logs/$(TASK).$(J).redo.out
+error  = logs/$(TASK).$(J).redo.err
+log    = logs/$(TASK).redo.log
+stream_output = True
+stream_error  = True
+queue J from redo_$(TASK).txt
