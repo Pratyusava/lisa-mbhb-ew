@@ -845,8 +845,8 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     loc = y0.copy()
     if ok_h:
         step = np.linalg.solve(-H, (fp - fm) / (2 * hs))
-        if np.sqrt(step @ -H @ step) < 3:
-            loc = y0 + step
+        if step @ np.linalg.solve(S, step) < 1:   # within ~2 sd of the round-0 proposal (S = 4x covariance); in the
+            loc = y0 + step                        # -H metric a step along a flat axis can be huge (cluster, 8 Dec 2026)
     log(f"amis: peak after {n_opt} evaluations, ln Z {lzp:.2f}, Hessian {'ok' if ok_h else 'clipped'}, "
         f"y sd {np.sqrt(np.diag(S) / 4).round(3)}")
 
@@ -877,8 +877,9 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
             lmix = np.logaddexp.reduce(np.stack([p.logpdf(Ya) + np.log(f) for p, f in zip(props, fr)]), axis=0)
             lw = np.array(LJ) - lmix + np.array(LZ)
             lw[np.isnan(lw)] = -np.inf
-            if not np.isfinite(lw.max()):   # no sample with finite weight yet: redraw from the same proposal
+            if not np.isfinite(lw.max()):   # no sample with finite weight yet: redraw around the peak
                 log(f"amis: round {r}, no finite weight")
+                loc = y0.copy()
                 continue
             w = np.exp(lw - lw.max())
             w /= w.sum()
@@ -889,6 +890,10 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
             loc = w @ Ya
             d = Ya - loc
             S = widen * (w[:, None] * d).T @ d + 1e-6 * np.eye(4)
+        if not np.isfinite(lw.max()):   # never a finite weight: return the base map, flagged
+            log("amis: no finite weight in any round; returning the base map (converged=False)")
+            return base, dict(theta_peak=thp, lnz_peak=lzp, n_opt=n_opt, samples=np.array(TH), log_w=lw, ess=0.0,
+                              n_samples=len(Y), n_rounds=r + 1, n_draws=sum(n_dr), n_sky=0, converged=False)
         # systematic resampling by weight -> n_sky members (with multiplicity) for the map
         cw = np.cumsum(w)
         pick = np.minimum(np.searchsorted(cw, (rng.uniform() + np.arange(n_sky)) / n_sky), len(w) - 1)
