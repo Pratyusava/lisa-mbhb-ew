@@ -761,14 +761,15 @@ class MuMap:
 
 
 def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_min=400.0, df=5.0, widen=1.5, n_proc=1,
-               seed=0, lnmc_range=0.3, n_sky=128, fine=True):
+               seed=0, lnmc_range=0.3, n_sky=128, fine=True, n_map=2048):
     """Sky ln L on pixels uniq, marginalized over the intrinsics by adaptive multiple importance sampling (AMIS) in
     y = (mu1, mu2, logit q', logit chi2') (q', chi2' the fractions of their prior ranges). Same prior and output as
     cloud_sampler (uniform in theta over BOUNDS, lnMc within +-lnmc_range of the trigger). fine=True (default since
-    6 Dec 2026): ln Z and the member maps are evaluated on the base map's own multi-order pixels uniq (target.use_pixels),
-    and the posterior-predictive map is returned on them directly. fine=False is the old scheme (coarse nside-16 ln Z and
-    a coarse correction grafted onto the base map), which collapses above SNR ~60, where the map is narrower than a
-    coarse pixel. Round 0: Student-t (df) at the ln Z peak moved by one Newton step, shape = (-H/4 + P0)^-1, H the 4x4
+    6 Dec 2026): ln Z (the weights) on the base map's own pixels uniq (the top <= 256 holding 99.9%;
+    a coarser set made ln Z noisy at SNR 235 and too crude at SNR 12, 7 Dec 2026); the n_sky member maps on uniq coarsened to <= n_map pixels in the 99.9% set, and the posterior-predictive density there
+    copied to their children in uniq (sky_map puts ~7000 pixels in the 90% region at any SNR, so member maps on uniq
+    itself cost ~90% of the run; grafting the cloud/base ratio onto the base map kept the base's fine structure). fine=False is the old scheme
+    (fixed nside-16 pixels), which collapses above SNR ~60, where the map is narrower than an nside-16 pixel. Round 0: Student-t (df) at the ln Z peak moved by one Newton step, shape = (-H/4 + P0)^-1, H the 4x4
     Hessian of ln Z in y (per-axis steps shrunk until the drop is <= 2) and P0 = 1/1.8^2 on the logits (N(0, 1.8^2) is
     close to uniform q, chi2). Before 6 Dec 2026 only the (mu1, mu2) block was used, with the logits at N(0, 1.8^2):
     at SNR ~200 logit q has sd ~0.02, so round 0 had ESS ~1. Later rounds:
@@ -783,12 +784,12 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     global _TARGET
     from scipy.stats import multivariate_t
     ch, dd0, dtab, ev = target.ch, target.dd0, target.dtab, target.ch.ev
+    lam, beta = uniq_lam_beta(uniq)
+    base = marginalize(*chunk_terms(ch, lam, beta, dd0), dtab)
     if fine:
         target.use_pixels(uniq)
     else:
-        lam, beta = uniq_lam_beta(uniq)
         order, ipix = uniq_order_ipix(uniq)
-        base = marginalize(*chunk_terms(ch, lam, beta, dd0), dtab)
     thp, lzp, _ = find_peak(target)
     n_opt = target.n_eval
     lm0 = intrinsics(target.src)[0]
@@ -882,8 +883,15 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
         pick = np.minimum(np.searchsorted(cw, (rng.uniform() + np.arange(n_sky)) / n_sky), len(w) - 1)
         uq_i, mult = np.unique(pick, return_counts=True)
         todo = [TH[i] for i in uq_i]
+        if fine:   # member maps on finer pixels (<= n_map in the 99.9% set); re-fork so the workers see the new target
+            cu_m, cidx = coarsen_uniq(uniq, base, n_map)
+            target.use_pixels(cu_m)
+            if pool is not None:
+                pool.terminate()
+                pool = mp_pool(n_proc)
         log(f"amis: sky maps for {len(uq_i)} distinct members")
         LNa = np.array(pmap(pool, _target_sky, todo) if pool is not None else [target.sky(t) for t in todo])
+        log(f"amis: sky maps done ({len(target.area)} pixels)")
     finally:
         if pool is not None:
             pool.terminate()   # results are in (pmap exits hard on a dead worker)
@@ -891,7 +899,7 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     lp = np.logaddexp.reduce(np.log(mult)[:, None] + LNa - lzs[:, None], axis=0)   # sum_i L_i / Z_i
     lp -= np.logaddexp.reduce(lp + np.log(target.area))
     if fine:
-        out = lp
+        out = lp[cidx]   # density on the coarse pixel, copied to its children in uniq
     else:
         parent = ipix >> (2 * (order - target.order))
         out = base + (lp - target.ln0)[parent]
@@ -1339,6 +1347,22 @@ def uniq_lam_beta(uniq):
         th, lam[m] = hp.pix2ang(2 ** o, ipix[m], nest=True)
         beta[m] = 0.5 * np.pi - th
     return lam, beta
+
+
+def coarsen_uniq(uniq, lnl, n_pix=64, cl=0.999):
+    """Pixel scale for the AMIS cloud: the finest order o at which the cl credible set of the map lnl (on uniq), with
+    pixels finer than o merged into their order-o parents, has <= n_pix pixels. Returns (coarse uniq, index of each
+    input pixel's coarse pixel)."""
+    order, ipix = uniq_order_ipix(uniq)
+    p = np.exp(lnl - lnl.max()) * uniq_area(uniq)
+    for o in range(order.max(), -1, -1):
+        oe = np.minimum(order, o)
+        cu, idx = np.unique(4 * 4 ** oe + (ipix >> (2 * (order - oe))), return_inverse=True)
+        pc = np.bincount(idx, p)
+        srt = np.argsort(pc / uniq_area(cu))[::-1]
+        if np.searchsorted(np.cumsum(pc[srt]) / pc.sum(), cl) + 1 <= n_pix:
+            break
+    return cu, idx
 
 
 def uniq_area(uniq):
