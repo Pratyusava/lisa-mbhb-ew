@@ -37,14 +37,29 @@ def load():
     return sets
 
 
-def panel(ax, pt, c, title):
+def load_amis():
+    """AMIS cloud sky levels (results/pp_amis, 2e5 points only) and the peak levels of the same injections."""
+    R = [dict(np.load(f)) for f in sorted(glob.glob(str(RES / "pp_amis/ev_*.npz")))]
+    if len(R) < 30:
+        return None
+    peak = [float(np.load(RES / f"pp/ev_{int(r['i']):05d}.npz")["peak_p_cum_true"]) for r in R]
+    return (np.array([int(r["point"]) for r in R]), np.array([float(r["amis_p_cum_true"]) for r in R]),
+            np.array(peak))
+
+
+def panel(ax, pt, c, title, ghost=None):
     x = np.linspace(0, 1, 201)
-    n_typ = int(np.median([np.sum(pt == k) for k in range(len(pp.POINTS))]))
+    n_typ = int(np.median([n for n in np.bincount(pt, minlength=len(pp.POINTS)) if n > 0]))
     k = np.arange(n_typ + 1)
     lo, hi = B.ppf(0.05, k, n_typ - k + 1) , B.ppf(0.95, k + 1, n_typ - k)
     ax.fill_between(k / n_typ, np.nan_to_num(lo, nan=0.0), np.nan_to_num(hi, nan=1.0), color="#d9d9d9", lw=0,
                     step="mid", label=f"90% band (n={n_typ})")
     ax.plot([0, 1], [0, 1], color="#9c9c9c", lw=1)
+    for j in range(len(pp.POINTS)):
+        if ghost is not None and np.sum(pt == j) >= 5:
+            v = np.sort(ghost[pt == j])
+            ax.plot(x, np.searchsorted(v, x, side="right") / len(v), color=COL[j], lw=1.2, ls="--", alpha=0.6,
+                    label=f"peak, same inj. (p={kstest(v, 'uniform').pvalue:.3f})")
     for j, (M, lead) in enumerate(pp.POINTS):
         v = np.sort(c[pt == j])
         if len(v) < 5:
@@ -60,7 +75,9 @@ def panel(ax, pt, c, title):
 
 def main():
     sets = load()
-    fig, axes = plt.subplots(len(sets), 2, figsize=(9, 4.3 * len(sets)), squeeze=False)
+    amis = load_amis()
+    nr = len(sets) + (amis is not None)
+    fig, axes = plt.subplots(nr, 2, figsize=(9, 4.3 * nr), squeeze=False)
     for i, (name, (pt, sky, dist)) in enumerate(sets.items()):
         panel(axes[i, 0], pt, sky, f"sky: {name}")
         panel(axes[i, 1], pt, dist, f"distance: {name}")
@@ -70,6 +87,14 @@ def main():
         h, l = axes[i, 0].get_legend_handles_labels()
         axes[i, 0].legend(h[-6:], l[-6:], fontsize=7.5, frameon=False, loc="upper left", title="sky KS p",
                           title_fontsize=7.5)
+    if amis is not None:
+        pt, sky, peak = amis
+        ax = axes[-1, 0]
+        panel(ax, pt, sky, "sky: AMIS cloud (P-P run, 2e5 points)", ghost=peak)
+        ax.set_ylabel("fraction of injections")
+        ax.legend(fontsize=7.5, frameon=False, loc="upper left", title="M_det [Msun], lead (KS p); dashed: peak",
+                  title_fontsize=7.5)
+        axes[-1, 1].axis("off")
     fig.tight_layout()
     for ext in ("pdf", "png"):
         fig.savefig(RES / f"fig_pp.{ext}", dpi=150)

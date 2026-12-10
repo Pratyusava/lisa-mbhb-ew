@@ -587,6 +587,13 @@ class IntrinsicTarget:
         return marginalize(*chunk_terms(self.ch, self.cl, self.cb, cc - self.c0 + self.dd0, tmpl=t, resp=self.resp),
                            self.dtab)
 
+    def sky_dist(self, th, dkeep, d_cut):
+        """sky(th) plus, on the pixels dkeep, the per-pixel distance posterior mean, sd and P(D <= d_cut)
+        (distance_terms) of this member. Returns (ln L, mean, sd, cdf), the last three of length len(dkeep)."""
+        t, cc = self.member(th)
+        B, M = chunk_terms(self.ch, self.cl, self.cb, cc - self.c0 + self.dd0, tmpl=t, resp=self.resp)
+        return (marginalize(B, M, self.dtab),) + distance_terms(B[dkeep], M[dkeep], self.dtab, d_cut)
+
 
 _TARGET = None                                             # IntrinsicTarget seen by forked pool workers
 
@@ -628,6 +635,13 @@ def autocorr_time(chain, c=5.0):
 
 def _target_sky(th):
     return _TARGET.sky(th)
+
+
+_DIST = None                                               # (dkeep, d_cut) for _target_sky_dist in forked workers
+
+
+def _target_sky_dist(th):
+    return _TARGET.sky_dist(th, *_DIST)
 
 
 def log(msg):
@@ -768,7 +782,7 @@ class MuMap:
 
 
 def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_min=400.0, df=5.0, widen=1.5, n_proc=1,
-               seed=0, lnmc_range=0.3, n_sky=128, fine=True, n_map=2048):
+               seed=0, lnmc_range=0.3, n_sky=128, fine=True, n_map=2048, dist=False, d_true=None):
     """Sky ln L on pixels uniq, marginalized over the intrinsics by adaptive multiple importance sampling (AMIS) in
     y = (mu1, mu2, logit q', logit chi2') (q', chi2' the fractions of their prior ranges). Same prior and output as
     cloud_sampler (uniform in theta over BOUNDS, lnMc within +-lnmc_range of the trigger). fine=True (default since
@@ -787,8 +801,12 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     Weights use target(theta), ln Z on the kept coarse pixels (the density Eryn samples; ~1/50 of a full sky
     evaluation); the map uses n_sky members drawn by weight (systematic resampling), each one target.sky, averaged as
     posterior-predictive L_i / Z_i like cloud_sampler. (Before 5 Dec 2026 every member was a full sky evaluation.)
+    dist=True (fine only; 9 Dec 2026): the cloud's distance layer, the mixture over members of each member's per-pixel
+    distance posterior (distance_terms) weighted by its pixel posterior L_i area / Z_i, on the member-map pixels holding
+    99.9% of the base map: info gets dist_mean, dist_sd (on uniq; NaN outside), dist_post_mean, dist_post_sd and
+    dist_p_cum_true = P(D <= d_true) (the distance P-P statistic; d_true defaults to D_MAX).
     """
-    global _TARGET
+    global _TARGET, _DIST
     from scipy.stats import multivariate_t
     ch, dd0, dtab, ev = target.ch, target.dd0, target.dtab, target.ch.ev
     lam, beta = uniq_lam_beta(uniq)
@@ -902,12 +920,22 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
         if fine:   # member maps on finer pixels (<= n_map in the 99.9% set); re-fork so the workers see the new target
             cu_m, cidx = coarsen_uniq(uniq, base, n_map)
             target.use_pixels(cu_m)
+            if dist:   # pixels of cu_m holding 99.9% of the base map (at most ~n_map)
+                pc = np.bincount(cidx, np.exp(base - base.max()) * uniq_area(uniq), len(cu_m))
+                srt = np.argsort(pc / target.area)[::-1]
+                dkeep = np.sort(srt[:np.searchsorted(np.cumsum(pc[srt]) / pc.sum(), 0.999) + 1])
+                _DIST = (dkeep, D_MAX if d_true is None else d_true)
             if pool is not None:
                 pool.terminate()
                 pool = mp_pool(n_proc)
         log(f"amis: sky maps for {len(uq_i)} distinct members")
-        LNa = np.array(pmap(pool, _target_sky, todo) if pool is not None else [target.sky(t) for t in todo])
-        log(f"amis: sky maps done ({len(target.area)} pixels)")
+        dist = dist and fine
+        if dist:
+            res = pmap(pool, _target_sky_dist, todo) if pool is not None else [target.sky_dist(t, *_DIST) for t in todo]
+            LNa, DMa, DSa, DCa = (np.array([r[k] for r in res]) for k in range(4))
+        else:
+            LNa = np.array(pmap(pool, _target_sky, todo) if pool is not None else [target.sky(t) for t in todo])
+        log(f"amis: sky maps done ({len(target.area)} pixels{f', distance on {len(dkeep)}' if dist else ''})")
     finally:
         if pool is not None:
             pool.terminate()   # results are in (pmap exits hard on a dead worker)
@@ -919,9 +947,23 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     else:
         parent = ipix >> (2 * (order - target.order))
         out = base + (lp - target.ln0)[parent]
-    return out, dict(theta_peak=thp, lnz_peak=lzp, n_opt=n_opt, samples=np.array(TH), log_w=lw,
-                                     ess=ess, n_samples=len(Y), n_rounds=r + 1, n_draws=sum(n_dr),
-                                     n_sky=len(uq_i), converged=ess >= ess_min)
+    info = dict(theta_peak=thp, lnz_peak=lzp, n_opt=n_opt, samples=np.array(TH), log_w=lw, ess=ess, n_samples=len(Y),
+                n_rounds=r + 1, n_draws=sum(n_dr), n_sky=len(uq_i), converged=ess >= ess_min)
+    if dist:   # member i's pixel posterior x multiplicity: W[i, p] = mult_i L_i(p) area_p / Z_i, on dkeep
+        W = np.exp(np.log(mult)[:, None] + LNa[:, dkeep] - lzs[:, None] + np.log(target.area[dkeep]))
+        W = np.where(np.isfinite(DMa) & np.isfinite(DSa) & np.isfinite(DCa), W, 0.0)
+        DMa, DSa, DCa = (np.nan_to_num(a) for a in (DMa, DSa, DCa))
+        wp = W.sum(0)
+        m1p = (W * DMa).sum(0) / np.where(wp > 0, wp, 1)
+        m2p = (W * (DSa ** 2 + DMa ** 2)).sum(0) / np.where(wp > 0, wp, 1)
+        mean_c, sd_c = np.full(len(cu_m), np.nan), np.full(len(cu_m), np.nan)
+        ok = wp > 0
+        mean_c[dkeep[ok]], sd_c[dkeep[ok]] = m1p[ok], np.sqrt(np.maximum(m2p[ok] - m1p[ok] ** 2, 0.0))
+        m1, m2 = (W * DMa).sum() / W.sum(), (W * (DSa ** 2 + DMa ** 2)).sum() / W.sum()
+        info.update(dist_mean=mean_c[cidx].astype(np.float32), dist_sd=sd_c[cidx].astype(np.float32),
+                    dist_post_mean=m1, dist_post_sd=np.sqrt(max(m2 - m1 ** 2, 0.0)),
+                    dist_p_cum_true=(W * DCa).sum() / W.sum())
+    return out, info
 
 
 def mp_pool(n_proc):
