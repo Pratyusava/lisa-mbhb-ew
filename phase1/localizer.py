@@ -594,14 +594,15 @@ class IntrinsicTarget:
         return marginalize(*chunk_terms(self.ch, self.cl, self.cb, cc - self.c0 + self.dd0, tmpl=t, resp=self.resp),
                            self.dtab)
 
-    def sky_dist(self, th, dkeep, d_cut, tc=None):
+    def sky_dist(self, th, dkeep, d_cut, tc=None, with_dist=True):
         """sky(th) plus, on the pixels dkeep, the per-pixel distance posterior mean, sd and P(D <= d_cut)
         (distance_terms) of this member. Returns (ln L, mean, sd, cdf), the last three of length len(dkeep).
         tc = (tau_bar on dkeep, t_cut): also the member's per-pixel t_c mean, sd and P(t_c <= t_cut) (tc_terms)."""
         t, cc = self.member(th)
         dg = cc - self.c0 + self.dd0
         B, M = chunk_terms(self.ch, self.cl, self.cb, dg, tmpl=t, resp=self.resp)
-        out = (marginalize(B, M, self.dtab),) + distance_terms(B[dkeep], M[dkeep], self.dtab, d_cut)
+        out = (marginalize(B, M, self.dtab),) + (distance_terms(B[dkeep], M[dkeep], self.dtab, d_cut) if with_dist
+                                                 else (None, None, None))
         if tc is not None:
             out += tc_terms(B[dkeep], M[dkeep], self.dtab, dg, tc[0], self.src.t_ref, tc[1])
         return out
@@ -654,6 +655,14 @@ _DIST = None                                               # (dkeep, d_cut) for 
 
 def _target_sky_dist(th):
     return _TARGET.sky_dist(th, *_DIST)
+
+
+def _target_member(arg):
+    """(theta, with_distance) -> sky_dist(theta) (distance terms None unless with_distance), or (sky(theta),) when
+    neither distance nor t_c is wanted."""
+    if not arg[1] and len(_DIST) < 3:
+        return (_TARGET.sky(arg[0]),)
+    return _TARGET.sky_dist(arg[0], *_DIST, with_dist=arg[1])
 
 
 def log(msg):
@@ -795,7 +804,7 @@ class MuMap:
 
 def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_min=400.0, df=5.0, widen=1.5, n_proc=1,
                seed=0, lnmc_range=0.3, n_sky=128, fine=True, n_map=2048, dist=False, d_true=None, tc=False,
-               t_true=None):
+               t_true=None, n_dist=32):
     """Sky ln L on pixels uniq, marginalized over the intrinsics by adaptive multiple importance sampling (AMIS) in
     y = (mu1, mu2, logit q', logit chi2') (q', chi2' the fractions of their prior ranges). Same prior and output as
     cloud_sampler (uniform in theta over BOUNDS, lnMc within +-lnmc_range of the trigger). fine=True (default since
@@ -821,6 +830,11 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     tc=True (with dist; 11 Dec 2026): likewise the merger-time posterior, each member's per-pixel t_c posterior (its own
     arrival-time grid; tc_terms) mixed with the same weights: info gets tc_post_mean, tc_post_sd [s] and tc_p_cum_true
     = P(t_c <= t_true) (t_true defaults to the trigger's t_ref).
+    n_dist (12 Dec 2026): the distance layer uses n_dist of the n_sky members (every (n_sky/n_dist)-th of the
+    systematic resample, itself systematic); a member's map with distance costs 2.5x one without, and each member's
+    distance posterior is broad, so 32 members give the mixture (P(D <= D_true) within ~0.04 of 128). The t_c layer uses
+    all members (cheap; each member's t_c posterior is ~minutes wide, so the mixture needs them all: 32 moved the level
+    by 0.09). n_dist >= n_sky: all members.
     """
     global _TARGET, _DIST
     from scipy.stats import multivariate_t
@@ -949,15 +963,21 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
                 pool = mp_pool(n_proc)
         log(f"amis: sky maps for {len(uq_i)} distinct members")
         dist = dist and fine
-        if dist:
-            res = pmap(pool, _target_sky_dist, todo) if pool is not None else [target.sky_dist(t, *_DIST) for t in todo]
-            LNa, DMa, DSa, DCa = (np.array([r[k] for r in res]) for k in range(4))
-            tc = tc and len(res[0]) == 7
+        if dist:   # distance / t_c on a systematic subsample of the resampled members, multiplicity dmult
+            dsel = pick[::max(1, n_sky // max(n_dist, 1))]
+            dmult = np.array([np.sum(dsel == i) for i in uq_i])
+            args = [(t, bool(k)) for t, k in zip(todo, dmult)]
+            res = pmap(pool, _target_member, args) if pool is not None else [_target_member(a) for a in args]
+            LNa = np.array([r[0] for r in res])
+            rd = [r for r, k in zip(res, dmult) if k]
+            DMa, DSa, DCa = (np.array([r[k] for r in rd]) for k in range(1, 4))
+            tc = tc and len(rd[0]) == 7
             if tc:
                 TMa, TSa, TCa = (np.array([r[k] for r in res]) for k in range(4, 7))
         else:
             LNa = np.array(pmap(pool, _target_sky, todo) if pool is not None else [target.sky(t) for t in todo])
-        log(f"amis: sky maps done ({len(target.area)} pixels{f', distance on {len(dkeep)}' if dist else ''})")
+        log(f"amis: sky maps done ({len(target.area)} pixels"
+            f"{f', distance on {len(dkeep)} for {int((dmult > 0).sum())} members' if dist else ''})")
     finally:
         if pool is not None:
             pool.terminate()   # results are in (pmap exits hard on a dead worker)
@@ -971,8 +991,10 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
         out = base + (lp - target.ln0)[parent]
     info = dict(theta_peak=thp, lnz_peak=lzp, n_opt=n_opt, samples=np.array(TH), log_w=lw, ess=ess, n_samples=len(Y),
                 n_rounds=r + 1, n_draws=sum(n_dr), n_sky=len(uq_i), converged=ess >= ess_min)
-    if dist:   # member i's pixel posterior x multiplicity: W[i, p] = mult_i L_i(p) area_p / Z_i, on dkeep
-        W = np.exp(np.log(mult)[:, None] + LNa[:, dkeep] - lzs[:, None] + np.log(target.area[dkeep]))
+    if dist:   # member i's pixel posterior x multiplicity: W[i, p] = dmult_i L_i(p) area_p / Z_i, on dkeep
+        sel = dmult > 0
+        Wd = np.exp(np.log(dmult[sel])[:, None] + LNa[sel][:, dkeep] - lzs[sel][:, None] + np.log(target.area[dkeep]))
+        W = Wd
         W = np.where(np.isfinite(DMa) & np.isfinite(DSa) & np.isfinite(DCa), W, 0.0)
         DMa, DSa, DCa = (np.nan_to_num(a) for a in (DMa, DSa, DCa))
         wp = W.sum(0)
