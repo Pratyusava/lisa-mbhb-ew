@@ -42,9 +42,14 @@ def load_amis():
     R = [dict(np.load(f)) for f in sorted(glob.glob(str(RES / "pp_amis/ev_*.npz")))]
     if len(R) < 30:
         return None
-    peak = [float(np.load(RES / f"pp/ev_{int(r['i']):05d}.npz")["peak_p_cum_true"]) for r in R]
+    ref = [np.load(RES / f"pp/ev_{int(r['i']):05d}.npz") for r in R]
+    D = [(r, f) for r, f in zip(R, ref) if "amis_dist_p_cum_true" in r]
+    dist = None
+    if len(D) >= 30:
+        dist = (np.array([int(r["point"]) for r, _ in D]), np.array([float(r["amis_dist_p_cum_true"]) for r, _ in D]),
+                np.array([float(f["peak_dist_p_cum_true"]) for _, f in D]))
     return (np.array([int(r["point"]) for r in R]), np.array([float(r["amis_p_cum_true"]) for r in R]),
-            np.array(peak))
+            np.array([float(f["peak_p_cum_true"]) for f in ref]), dist)
 
 
 def panel(ax, pt, c, title, ghost=None):
@@ -88,13 +93,18 @@ def main():
         axes[i, 0].legend(h[-6:], l[-6:], fontsize=7.5, frameon=False, loc="upper left", title="sky KS p",
                           title_fontsize=7.5)
     if amis is not None:
-        pt, sky, peak = amis
+        pt, sky, peak, dist = amis
         ax = axes[-1, 0]
         panel(ax, pt, sky, "sky: AMIS cloud (P-P run, 2e5 points)", ghost=peak)
         ax.set_ylabel("fraction of injections")
         ax.legend(fontsize=7.5, frameon=False, loc="upper left", title="M_det [Msun], lead (KS p); dashed: peak",
                   title_fontsize=7.5)
-        axes[-1, 1].axis("off")
+        if dist is None:
+            axes[-1, 1].axis("off")
+        else:
+            panel(axes[-1, 1], dist[0], dist[1], "distance: AMIS cloud (P-P run, 2e5 points)", ghost=dist[2])
+            axes[-1, 1].legend(fontsize=7.5, frameon=False, loc="upper left",
+                               title="M_det [Msun], lead (KS p); dashed: peak", title_fontsize=7.5)
     fig.tight_layout()
     for ext in ("pdf", "png"):
         fig.savefig(RES / f"fig_pp.{ext}", dpi=150)
