@@ -38,7 +38,7 @@ def run_one(j, n_proc):
     st0 = L.moc_stats(u, p, s.lam, s.beta)
     t = time.time()
     tg = L.IntrinsicTarget(ch, dd, dtab, s, snr)
-    ln, info = L.amis_cloud(tg, u, snr, n_proc=n_proc, seed=i, dist=True, d_true=s.dist)
+    ln, info = L.amis_cloud(tg, u, snr, n_proc=n_proc, seed=i, dist=True, d_true=s.dist, tc=True, t_true=s.t_ref)
     lp = ln + np.log(L.uniq_area(u))
     pa = np.exp(lp - lp.max())
     pa /= pa.sum()
@@ -49,11 +49,15 @@ def run_one(j, n_proc):
                **{f"amis_{k}": st[k] for k in ("a90", "a50", "searched", "p_cum_true")},
                **{f"amis_{k}": info[k] for k in ("ess", "n_samples", "n_rounds", "n_draws", "n_sky", "converged", "theta_peak", "n_opt",
                                                    "samples", "log_w")},
-               **{f"amis_{k}": info[k] for k in ("dist_p_cum_true", "dist_post_mean", "dist_post_sd") if k in info})
+               **{f"amis_{k}": info[k] for k in ("dist_p_cum_true", "dist_post_mean", "dist_post_sd", "tc_p_cum_true",
+                                                   "tc_post_mean", "tc_post_sd") if k in info},
+               **{f"truth_{k}": v for k, v in L.tc_map(ch, u, p, dtab, dd, s.t_ref).items()})
     np.savez_compressed(OUT / f"ev_{i:05d}.npz", **out)
     print(f"inj {i} (point {ip}, SNR {snr:.1f}): level truth/AMIS {st0['p_cum_true']:.2f}/{st['p_cum_true']:.2f}, "
           f"A90 {st0['a90']:.0f}/{st['a90']:.0f} deg2, ESS {info['ess']:.0f} of {info['n_samples']}, "
-          f"distance level AMIS {info.get('dist_p_cum_true', np.nan):.2f}, AMIS {out['amis_time']:.0f} s", flush=True)
+          f"distance level AMIS {info.get('dist_p_cum_true', np.nan):.2f}, t_c level/sd [h] AMIS "
+          f"{info.get('tc_p_cum_true', np.nan):.2f}/{info.get('tc_post_sd', np.nan) / 3600:.2f}, truth "
+          f"{out['truth_tc_p_cum_true']:.2f}/{out['truth_tc_post_sd'] / 3600:.2f}, AMIS {out['amis_time']:.0f} s", flush=True)
 
 
 def collect():
@@ -80,6 +84,14 @@ def collect():
                      f"median {np.median(ratio):.2f} [5-95%: {np.percentile(ratio, 5):.2f}-{np.percentile(ratio, 95):.2f}]"
                      f", |dlevel| median {np.median(np.abs(ca - ce)):.3f} | {np.median(g('amis_time')):.0f} s, "
                      f"ESS {np.median(g('amis_ess')):.0f}, conv {np.mean(g('amis_converged')):.2f}")
+        cd = [r for r in c if "amis_dist_p_cum_true" in r]
+        if len(cd) >= 5:
+            ks = lambda v: kstest(np.array(v), "uniform").pvalue
+            lines.append(f"{'':>14} distance (n={len(cd)}): KS AMIS "
+                         f"{ks([r['amis_dist_p_cum_true'] for r in cd]):.3f}, truth "
+                         f"{ks([ref[r['i'].item()]['truth_dist_p_cum_true'] for r in cd]):.3f}, peak "
+                         f"{ks([ref[r['i'].item()]['peak_dist_p_cum_true'] for r in cd]):.3f}; AMIS in90 "
+                         f"{np.mean([abs(float(r['amis_dist_p_cum_true']) - 0.5) <= 0.45 for r in cd]):.2f}")
     (RES / "pp_amis_table.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 

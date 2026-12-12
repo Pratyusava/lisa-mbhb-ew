@@ -259,6 +259,13 @@ class Chunks:
         tau = phiR / (2 * np.pi * self.f_k)
         return F, tau - ((tau * self.w_k).sum(1) / self.w_k.sum())[:, None]
 
+    def tau_bar(self, lam, beta):
+        """Chunk-weighted LISA-SSB delay (n,): the tau_bar that response() subtracts, so a template shifted by
+        delta_det on pixel (lam, beta) has SSB merger time t_ref + delta_det - tau_bar."""
+        _, phiR = self.ev.model.transfer(self.f_k, self.t_k, np.atleast_1d(lam), np.atleast_1d(beta))
+        tau = phiR / (2 * np.pi * self.f_k)
+        return (tau * self.w_k).sum(1) / self.w_k.sum()
+
     def z_tables(self, tmpl, x_lo, x_hi, acc=400):
         """Demodulated z_ck of template tmpl on uniform x grids: (x0, h (K,), nx (K,), Y (K, 2, nx_max))."""
         ev, tabs = self.ev, []
@@ -587,12 +594,17 @@ class IntrinsicTarget:
         return marginalize(*chunk_terms(self.ch, self.cl, self.cb, cc - self.c0 + self.dd0, tmpl=t, resp=self.resp),
                            self.dtab)
 
-    def sky_dist(self, th, dkeep, d_cut):
+    def sky_dist(self, th, dkeep, d_cut, tc=None):
         """sky(th) plus, on the pixels dkeep, the per-pixel distance posterior mean, sd and P(D <= d_cut)
-        (distance_terms) of this member. Returns (ln L, mean, sd, cdf), the last three of length len(dkeep)."""
+        (distance_terms) of this member. Returns (ln L, mean, sd, cdf), the last three of length len(dkeep).
+        tc = (tau_bar on dkeep, t_cut): also the member's per-pixel t_c mean, sd and P(t_c <= t_cut) (tc_terms)."""
         t, cc = self.member(th)
-        B, M = chunk_terms(self.ch, self.cl, self.cb, cc - self.c0 + self.dd0, tmpl=t, resp=self.resp)
-        return (marginalize(B, M, self.dtab),) + distance_terms(B[dkeep], M[dkeep], self.dtab, d_cut)
+        dg = cc - self.c0 + self.dd0
+        B, M = chunk_terms(self.ch, self.cl, self.cb, dg, tmpl=t, resp=self.resp)
+        out = (marginalize(B, M, self.dtab),) + distance_terms(B[dkeep], M[dkeep], self.dtab, d_cut)
+        if tc is not None:
+            out += tc_terms(B[dkeep], M[dkeep], self.dtab, dg, tc[0], self.src.t_ref, tc[1])
+        return out
 
 
 _TARGET = None                                             # IntrinsicTarget seen by forked pool workers
@@ -782,7 +794,8 @@ class MuMap:
 
 
 def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_min=400.0, df=5.0, widen=1.5, n_proc=1,
-               seed=0, lnmc_range=0.3, n_sky=128, fine=True, n_map=2048, dist=False, d_true=None):
+               seed=0, lnmc_range=0.3, n_sky=128, fine=True, n_map=2048, dist=False, d_true=None, tc=False,
+               t_true=None):
     """Sky ln L on pixels uniq, marginalized over the intrinsics by adaptive multiple importance sampling (AMIS) in
     y = (mu1, mu2, logit q', logit chi2') (q', chi2' the fractions of their prior ranges). Same prior and output as
     cloud_sampler (uniform in theta over BOUNDS, lnMc within +-lnmc_range of the trigger). fine=True (default since
@@ -805,6 +818,9 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     distance posterior (distance_terms) weighted by its pixel posterior L_i area / Z_i, on the member-map pixels holding
     99.9% of the base map: info gets dist_mean, dist_sd (on uniq; NaN outside), dist_post_mean, dist_post_sd and
     dist_p_cum_true = P(D <= d_true) (the distance P-P statistic; d_true defaults to D_MAX).
+    tc=True (with dist; 11 Dec 2026): likewise the merger-time posterior, each member's per-pixel t_c posterior (its own
+    arrival-time grid; tc_terms) mixed with the same weights: info gets tc_post_mean, tc_post_sd [s] and tc_p_cum_true
+    = P(t_c <= t_true) (t_true defaults to the trigger's t_ref).
     """
     global _TARGET, _DIST
     from scipy.stats import multivariate_t
@@ -925,6 +941,9 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
                 srt = np.argsort(pc / target.area)[::-1]
                 dkeep = np.sort(srt[:np.searchsorted(np.cumsum(pc[srt]) / pc.sum(), 0.999) + 1])
                 _DIST = (dkeep, D_MAX if d_true is None else d_true)
+                if tc:
+                    _DIST += ((ch.tau_bar(target.cl[dkeep], target.cb[dkeep]),
+                               target.src.t_ref if t_true is None else t_true),)
             if pool is not None:
                 pool.terminate()
                 pool = mp_pool(n_proc)
@@ -933,6 +952,9 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
         if dist:
             res = pmap(pool, _target_sky_dist, todo) if pool is not None else [target.sky_dist(t, *_DIST) for t in todo]
             LNa, DMa, DSa, DCa = (np.array([r[k] for r in res]) for k in range(4))
+            tc = tc and len(res[0]) == 7
+            if tc:
+                TMa, TSa, TCa = (np.array([r[k] for r in res]) for k in range(4, 7))
         else:
             LNa = np.array(pmap(pool, _target_sky, todo) if pool is not None else [target.sky(t) for t in todo])
         log(f"amis: sky maps done ({len(target.area)} pixels{f', distance on {len(dkeep)}' if dist else ''})")
@@ -963,6 +985,14 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
         info.update(dist_mean=mean_c[cidx].astype(np.float32), dist_sd=sd_c[cidx].astype(np.float32),
                     dist_post_mean=m1, dist_post_sd=np.sqrt(max(m2 - m1 ** 2, 0.0)),
                     dist_p_cum_true=(W * DCa).sum() / W.sum())
+        if tc:
+            Wt = np.exp(np.log(mult)[:, None] + LNa[:, dkeep] - lzs[:, None] + np.log(target.area[dkeep]))
+            Wt = np.where(np.isfinite(TMa) & np.isfinite(TSa), Wt, 0.0)
+            TMa, TSa, TCa = (np.nan_to_num(a) for a in (TMa, TSa, TCa))
+            t1 = (Wt * TMa).sum() / Wt.sum()
+            info.update(tc_post_mean=t1,
+                        tc_post_sd=np.sqrt(max((Wt * (TSa ** 2 + (TMa - t1) ** 2)).sum() / Wt.sum(), 0.0)),
+                        tc_p_cum_true=(Wt * TCa).sum() / Wt.sum())
     return out, info
 
 
@@ -1366,6 +1396,42 @@ def marginalize(B, M, dtab, n_nodes=64, n_coarse=16, margin=25.0):
                 lc[keep] = _marg(np.ascontiguousarray(Bl[keep]), Ml[keep], dtab, n_nodes)
             ln[lo] = lc
     return ln
+
+
+def marginalize_delta(B, M, dtab, n_nodes=32):
+    """ln L per pixel and arrival time (n, n_delta): marginalize() on each delta slice (phi, D, cos i, psi
+    marginalized; no 1/n_delta). logsumexp over delta - ln n_delta reproduces marginalize() up to quadrature."""
+    return np.stack([marginalize(np.ascontiguousarray(B[:, k:k + 1]), M, dtab, n_nodes=n_nodes, n_coarse=0)
+                     for k in range(B.shape[1])], axis=1)
+
+
+def tc_terms(B, M, dtab, ddet, taub, t_ref, t_cut):
+    """Per pixel: mean and sd of the SSB merger time t_c = t_ref + delta_det - tau_bar(pixel) [s] and P(t_c <= t_cut),
+    given the pixel (uniform prior on the delta_det grid). B (n, n_delta, 2), taub (n,) from Chunks.tau_bar."""
+    ln = marginalize_delta(B, M, dtab)
+    w = np.exp(ln - ln.max(1, keepdims=True))
+    w /= w.sum(1, keepdims=True)
+    t = t_ref + ddet[None, :] - taub[:, None]
+    m = (w * t).sum(1)
+    return m, np.sqrt(np.maximum((w * (t - m[:, None]) ** 2).sum(1), 0.0)), (w * (t <= t_cut)).sum(1)
+
+
+def tc_map(ch, uniq, prob, dtab, ddet, t_ref, t_true=None, tmpl=None, p_keep=0.999, batch=512):
+    """Merger-time posterior of a fixed-template map (the t_c analogue of distance_map): mean, sd and P(t_c <= t_true)
+    (the t_c P-P statistic; t_true defaults to t_ref), mixing the per-pixel posteriors over the p_keep region."""
+    idx = np.argsort(prob)[::-1]
+    keep = np.sort(idx[:np.searchsorted(np.cumsum(prob[idx]), p_keep) + 1])
+    lam, beta = uniq_lam_beta(uniq[keep])
+    m, sd, c = (np.empty(len(keep)) for _ in range(3))
+    for a in range(0, len(keep), batch):
+        sl = slice(a, a + batch)
+        B, M = chunk_terms(ch, lam[sl], beta[sl], ddet, tmpl=tmpl)
+        m[sl], sd[sl], c[sl] = tc_terms(B, M, dtab, ddet, ch.tau_bar(lam[sl], beta[sl]), t_ref,
+                                        t_ref if t_true is None else t_true)
+    w = prob[keep] / prob[keep].sum()
+    m1 = (w * m).sum()
+    return dict(tc_post_mean=m1, tc_post_sd=np.sqrt((w * (sd ** 2 + (m - m1) ** 2)).sum()),
+                tc_p_cum_true=(w * c).sum())
 
 
 # ---------------------------------------------------------------- map summaries
