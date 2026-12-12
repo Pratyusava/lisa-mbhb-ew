@@ -17,7 +17,7 @@ executable              = run.sh
 arguments               = $(TASK) $(J) 4
 should_transfer_files   = YES
 when_to_transfer_output = ON_EXIT
-transfer_input_files    = ../localizer.py, ../area_lead.py, ../pp.py, ../pp_amis.py, ../cache
+transfer_input_files    = ../localizer.py, ../area_lead.py, ../pp.py, ../pp_amis.py, ../pp_final.py, ../cache
 transfer_output_files   = out.npz
 transfer_output_remaps  = "out.npz = ../results/$(TASK)/ev_$INT(J,%05d).npz"
 
