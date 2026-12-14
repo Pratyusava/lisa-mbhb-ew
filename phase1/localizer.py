@@ -855,7 +855,8 @@ def amis_cloud(target, uniq, snr, n_per=200, min_rounds=3, max_rounds=20, ess_mi
     def to_theta(y):
         uq, uc = 1 / (1 + np.exp(-y[2])), 1 / (1 + np.exp(-y[3]))
         th = mm.inverse(y[:2], qa + uq * (qb - qa), ca + uc * (cb - ca), g0)
-        if th is None or not (BOUNDS[2, 0] < th[2] < BOUNDS[2, 1]) or abs(th[0] - lm0) > lnmc_range:
+        if (th is None or not (BOUNDS[2, 0] < th[2] < BOUNDS[2, 1]) or not (BOUNDS[0, 0] <= th[0] <= BOUNDS[0, 1])
+                or abs(th[0] - lm0) > lnmc_range):
             return None, -np.inf
         return th, (-np.log(abs(np.linalg.det(mm.jac(th)))) + np.log((qb - qa) * uq * (1 - uq))
                     + np.log((cb - ca) * uc * (1 - uc)))

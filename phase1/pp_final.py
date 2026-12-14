@@ -10,6 +10,9 @@ Usage (one job per injection; results/pp_final/ev_XXXXX.npz, XXXXX = pp.py index
   python pp_final.py run I [N_PROC]
   python pp_final.py collect            # -> results/pp_final_table.txt
   python pp_final.py plot               # -> results/fig_pp_final.pdf/.png (rows truth/peak/amis; sky, distance, t_c)
+Append mc to any command (14 Dec 2026) for injections drawn from the analysis prior (pp.injection(mc=True): lnMc
+uniform over the point's Mc span, q independent; analysis BOUNDS[0] = that box) -> results/pp_final_mc/,
+pp_final_mc_table.txt, fig_pp_final_mc. The fixed-total-mass injections biased the AMIS t_c level at 3e6 (+0.65 sd).
 """
 import glob
 import os
@@ -21,15 +24,18 @@ import numpy as np
 
 RES = Path(__file__).resolve().parent / "results"
 OUT = RES / "pp_final"
+SUF = ""
 MAPS = ("truth", "peak", "amis")
 STATS = ("p_cum_true", "dist_p_cum_true", "tc_p_cum_true")
 
 
-def run_one(i, n_proc):
+def run_one(i, n_proc, mc=False):
     import localizer as L
     import pp
-    ip, lead, src, snr, noise_seed = pp.injection(i)
+    ip, lead, src, snr, noise_seed = pp.injection(i, mc=mc)
     L.RHO_MIN = pp.SNR_MIN                                  # analysis prior = injection prior (before any fork)
+    if mc:                                                  # lnMc prior = the injection box (not +-0.3 of the truth)
+        L.BOUNDS[0] = pp.lnmc_box(pp.POINTS[ip][0])
     t0 = time.time()
     dtab = L.DistanceTable()
     ev = L.Event(pp._MODEL, src, lead=lead * L.DAY, noise_seed=noise_seed, target_snr=snr)
@@ -65,7 +71,8 @@ def run_one(i, n_proc):
     L.log("truth done; AMIS cloud")
     t = time.time()
     tg = L.IntrinsicTarget(ch, dd, dtab, s, snr)
-    ln, info = L.amis_cloud(tg, u, snr, n_proc=n_proc, seed=i, dist=True, d_true=s.dist, tc=True, t_true=s.t_ref)
+    ln, info = L.amis_cloud(tg, u, snr, n_proc=n_proc, seed=i, dist=True, d_true=s.dist, tc=True, t_true=s.t_ref,
+                            lnmc_range=np.inf if mc else 0.3)
     lp = ln + np.log(L.uniq_area(u))
     pa = np.exp(lp - lp.max())
     record("amis", u, pa / pa.sum(), time.time() - t)
@@ -119,7 +126,7 @@ def collect():
         lines.append(f"{name:>12} n={len(m):4d} | " + " | ".join(cells) +
                      f" | AMIS {np.median(g('amis_time')):.0f} s, ESS {np.median(g('amis_ess')):.0f}, conv "
                      f"{np.mean(g('amis_converged')):.2f}, t_c sd {np.median(g('amis_tc_post_sd')) / 3600:.2f} h")
-    (RES / "pp_final_table.txt").write_text("\n".join(lines) + "\n")
+    (RES / f"pp_final{SUF}_table.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 
 
@@ -158,18 +165,23 @@ def plot():
         axes[a, 0].set_ylabel("fraction of injections")
     fig.tight_layout()
     for ext in ("pdf", "png"):
-        fig.savefig(RES / f"fig_pp_final.{ext}", dpi=150)
-    print(RES / "fig_pp_final.png")
+        fig.savefig(RES / f"fig_pp_final{SUF}.{ext}", dpi=150)
+    print(RES / f"fig_pp_final{SUF}.png")
 
 
 def main():
-    if sys.argv[1] == "run":
+    global OUT, SUF
+    mc = sys.argv[-1] == "mc"
+    args = sys.argv[:-1] if mc else sys.argv
+    if mc:
+        OUT, SUF = RES / "pp_final_mc", "_mc"
+    if args[1] == "run":
         os.environ.setdefault("NUMBA_NUM_THREADS", "2")
         OUT.mkdir(parents=True, exist_ok=True)
-        run_one(int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 1)
-    elif sys.argv[1] == "collect":
+        run_one(int(args[2]), int(args[3]) if len(args) > 3 else 1, mc=mc)
+    elif args[1] == "collect":
         collect()
-    elif sys.argv[1] == "plot":
+    elif args[1] == "plot":
         plot()
 
 

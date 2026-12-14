@@ -9,7 +9,8 @@ for truth and peak also the distance layer (per-pixel posterior mean/sd of D) an
 
 Injections, per (M_det, lead) point of Test B, are draws from the localizer's prior restricted to optimal SNR >= 8 at
 the point's lead time: sky and orientation isotropic, phase/psi uniform, merger time uniform in [1.2, 2.2] yr, q and
-spins uniform over localizer.BOUNDS, total detector-frame mass fixed at the point, p(D) ~ D^2 on (0, D_MAX]. Drawn
+spins uniform over localizer.BOUNDS, total detector-frame mass fixed at the point (injection(mc=True): lnMc
+uniform over the point's Mc span instead, the analysis prior box), p(D) ~ D^2 on (0, D_MAX]. Drawn
 exactly by rejection: accept (sky, orientation, intrinsics) with probability (min(D_8, D_MAX) / D_MAX)^3, D_8 the
 distance where the optimal SNR is 8, then D ~ D^2 on (0, min(D_8, D_MAX)). The analysis prior carries the same cut
 (localizer.RHO_MIN = 8), so the P-P test is exact. (Before 3 Dec 2026 the sky was drawn isotropic and the SNR as
@@ -41,18 +42,29 @@ SNR_MIN = 8.0
 _MODEL = None
 
 
-def injection(i):
-    """Point index, lead [d], Source (distance set), optimal SNR and noise seed of injection i."""
+def lnmc_box(M):
+    """ln Mc [Msun] span of total mass M over q in BOUNDS[1]: the lnMc prior box of point M under mc=True."""
+    import localizer as L
+    return tuple(float(np.log(M * (q / (1 + q) ** 2) ** 0.6)) for q in L.BOUNDS[1])
+
+
+def injection(i, mc=False):
+    """Point index, lead [d], Source (distance set), optimal SNR and noise seed of injection i.
+    mc=False: total detector-frame mass fixed at the point, q uniform (truths on the curve lnMc = f(q), not a draw
+    from the analysis prior, which is uniform in (lnMc, q) independently). mc=True (14 Dec 2026): lnMc uniform over
+    lnmc_box(M) and q uniform, independent: a draw from the analysis prior with BOUNDS[0] = lnmc_box(M) (own seeds)."""
     global _MODEL
     import localizer as L
     from bbhx.utils.constants import YRSID_SI
     _MODEL = _MODEL or L.Model()
-    rng = np.random.default_rng([SEED, i])
+    rng = np.random.default_rng([SEED, i, 1] if mc else [SEED, i])
     ip = i % len(POINTS)
     M, lead = POINTS[ip]
     d_ref = 10 * L.GPC
     while True:
         q = rng.uniform(*L.BOUNDS[1])
+        if mc:
+            M = np.exp(rng.uniform(*lnmc_box(POINTS[ip][0]))) * (1 + q) ** 1.2 / q ** 0.6
         src = L.Source(m1=M / (1 + q), m2=M * q / (1 + q), chi1=rng.uniform(*L.BOUNDS[2]),
                        chi2=rng.uniform(*L.BOUNDS[3]), dist=d_ref, phi=rng.uniform(0, 2 * np.pi),
                        inc=np.arccos(rng.uniform(-1, 1)), lam=rng.uniform(0, 2 * np.pi),

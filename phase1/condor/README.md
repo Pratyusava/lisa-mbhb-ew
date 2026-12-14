@@ -15,6 +15,7 @@ OSDF, container universe, code and inputs sent with each job, results returned b
 | `pp_redist.sub` | Redo only the truth/peak distance layers of `../results/pp/ev_XXXXX.npz` in place (fixed distance CDF, 4 Dec 2026): 600 jobs, 4 CPUs, 8 GB, ~1 min each |
 | `pp_amis.sub` | AMIS template cloud (localizer.amis_cloud) on the 200 pp.py injections at the 2e5 points: 200 jobs, 4 CPUs, 16 GB (each forked worker holds its own sky arrays), ~5 min each -> `../results/pp_amis/ev_XXXXX.npz` (J; pp.py index inside) |
 | `pp_final.sub` | Paper I P-P (`pp_final.py`): pp.py injections 0-1199, truth / peak / AMIS maps with sky, distance and t_c levels; 1200 jobs, 4 CPUs, 24 GB, ~20-30 min each -> `../results/pp_final/ev_XXXXX.npz` |
+| `pp_final_mc.sub` | As `pp_final.sub` with injections from the analysis prior (`pp_final.py ... mc`: lnMc uniform over the point's Mc span, q independent); default 100 jobs at 3e6, 7 d (I = 4 + 6k) -> `../results/pp_final_mc/ev_XXXXX.npz` |
 | `pp_hi.sub` | High-SNR P-P (SNR >= 100, D_MAX 15 Gpc, intrinsics at truth): 300 jobs (3 points x 100), 4 CPUs, 12 GB, ~1 min each -> `../results/pp_hi/ev_XXXXX.npz` |
 | `pp.sub` | P-P test: 600 jobs (one injection each), 8 CPUs, 32 GB, ~15-70 min each -> `../results/pp/ev_XXXXX.npz` |
 
